@@ -60,6 +60,9 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
   disruptions.
 * The final flush's wait for the job end entry passes
   `configured_ideal_step_time` to its queries.
+* Interval (rolling-window) queries read late-visible entries with the same
+  overlap window and `insertId` de-duplication as cumulative queries, and keep
+  the window's entries in chronological order however the window was read.
 
 ## [0.2.5] - 2026-11-12
 

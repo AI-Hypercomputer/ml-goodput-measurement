@@ -57,6 +57,28 @@ for step in range(first_step, final_step + 1):
 clock.flush()
 ```
 
+## Checkpoint save and restore (PyTorch Distributed Checkpoint)
+
+From 0.3.0, record DCP saves and restores with `record_checkpoint_save_stats`
+and `record_checkpoint_restore_stats` (see
+[Record checkpoint save and restore time](recording.md#record-checkpoint-save-and-restore-time-non-orbax-checkpointers)).
+With `StepClock`, start the blocking interval at `corrected_start(...)` so
+compute still queued on the device is not counted as checkpoint time:
+
+```python
+host_start = time.time()
+dcp.save(state_dict, checkpoint_id=checkpoint_dir)  # all ranks; blocks training
+if is_lead:
+  start = clock.corrected_start(host_start, step)
+  goodput_recorder.record_checkpoint_save_stats(
+      step=step,
+      directory=checkpoint_dir,
+      checkpoint_manager_blocking_start_time=start,
+      checkpoint_manager_blocking_duration_secs=time.time() - start,
+      synchronous=True,
+  )
+```
+
 ## Lead process
 
 Exactly one process per job records and one monitors. In PyTorch the

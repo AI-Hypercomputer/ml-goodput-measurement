@@ -50,13 +50,18 @@ days). Reduce it for large or long-running jobs if queries time out.
 ## Checkpoint Badput is zero
 
 `UNPRODUCTIVE_CHECKPOINT_SAVE_TIME` and `UNPRODUCTIVE_CHECKPOINT_RESTORE_TIME`
-come from checkpoint entries in the goodput log. Orbax writes them when its
-structured logger is configured; other checkpointers record them with
-`record_checkpoint_save_stats` and `record_checkpoint_restore_stats` (see
-[Record checkpoint save and restore time](recording.md#record-checkpoint-save-and-restore-time-non-orbax-checkpointers)).
-On releases without these methods, wrap the blocking part of the save in a
-[custom badput event](recording.md#record-custom-badput-events-eg-evaluation-sdc-checks)
-instead. Use one of the two for a given save, not both.
+come from checkpoint entries in the goodput log.
+
+- **Orbax (JAX):** Orbax writes these entries itself once its structured
+  logger is configured, with any release of this library. Check that the
+  logger is configured.
+- **Other checkpointers (for example PyTorch Distributed Checkpoint):** record
+  them with `record_checkpoint_save_stats` and `record_checkpoint_restore_stats`
+  (0.3.0 and later; see
+  [Record checkpoint save and restore time](recording.md#record-checkpoint-save-and-restore-time-non-orbax-checkpointers)).
+  On 0.2.5 and earlier, wrap the blocking part of the save in a
+  [custom badput event](recording.md#record-custom-badput-events-eg-evaluation-sdc-checks)
+  instead. Use one of the two for a given save, not both.
 
 See also: [Recording intervals](recording.md), [Monitoring](monitoring.md),
 [Badput types](badput.md).

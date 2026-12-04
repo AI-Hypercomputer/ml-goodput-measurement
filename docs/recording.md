@@ -192,7 +192,7 @@ reporting in badput breakdowns.
 
 Orbax writes checkpoint save and restore statistics to the goodput log itself.
 If you checkpoint with another framework (for example PyTorch Distributed
-Checkpoint), record them with:
+Checkpoint), record them with these methods (0.3.0 and later):
 
 - `record_checkpoint_save_stats(...)` once per saving step, with the time the
   training loop was blocked (and optionally its breakdown).

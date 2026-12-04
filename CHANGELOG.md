@@ -23,6 +23,8 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
 ### Added
 
 * Goodput timeline and cross-run comparison tool,
@@ -52,6 +54,12 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
   Cloud Monitoring, and running both writes two different values to
   `workload/performance`. Calling it now emits a `DeprecationWarning` and logs
   a warning.
+
+### Removed
+
+* `GoodputRecorder.record_checkpoint_progress()`, a no-op stub. Calls to it now
+  raise `AttributeError`; record checkpoints with `record_checkpoint_save_stats`
+  instead.
 
 ### Fixed
 
@@ -264,7 +272,8 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 * Initial release of ML Goodput Measurement PyPi package
 * Feature: Contains the Goodput module which allows logging and retrieval of training job's overall productive Goodput
 
-[Unreleased]: https://github.com/AI-Hypercomputer/ml-goodput-measurement/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/AI-Hypercomputer/ml-goodput-measurement/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/AI-Hypercomputer/ml-goodput-measurement/compare/v0.2.5...v0.3.0
 [0.2.5]: https://github.com/AI-Hypercomputer/ml-goodput-measurement/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/AI-Hypercomputer/ml-goodput-measurement/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/AI-Hypercomputer/ml-goodput-measurement/compare/v0.2.2...v0.2.3

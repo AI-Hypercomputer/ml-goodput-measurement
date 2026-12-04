@@ -128,6 +128,9 @@ See the
 <!-- NEWS START -->
 ## Releases
 
+- 0.3.0: goodput timeline and comparison tool; checkpoint save and restore
+  stats for non-Orbax checkpointers such as PyTorch DCP; A4, A4X, A4X Max and
+  A5X labels; requires Python 3.10+
 - 0.2.5: monitor no longer freezes after a restart on the same host;
   late-visible log entries are read; `StepClock`, bounded final flush,
   `min_step_time`

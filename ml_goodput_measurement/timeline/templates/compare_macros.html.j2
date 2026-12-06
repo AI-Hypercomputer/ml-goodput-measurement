@@ -1,0 +1,154 @@
+{#- Macros of the comparison page (compare.html.j2): the cells and tables, and
+the Recovery anatomy chart cards.
+
+They format the compare_model view model and read the styling that compare.py
+picks from the page context: tone_classes (Tone -> CSS class), row_classes
+(breakdown RowKind -> CSS class) and phase_colors (phase group key -> color).
+Import them `with context`. -#}
+
+{#- The text with its first space non-breaking, so '+1.23 pp' or '18% Wait'
+does not wrap but a group name with spaces still can. -#}
+{% macro nowrap(text) %}{{ text|replace(' ', '\u00a0', 1) }}{% endmacro %}
+
+{#- A small "vs. baseline" line under a table cell, gray without a tone. The
+non-breaking spaces keep '+1.23 pp' and 'vs. baseline' together, so a narrow
+cell wraps the line between the two. -#}
+{% macro delta(d) -%}
+<div class="sub delta{% if d.tone %} {{ tone_classes[d.tone] }}{% endif %}">
+  {{- nowrap(d.text) }} vs.&nbsp;baseline</div>
+{%- endmacro %}
+
+{#- A compare_model.Cell: its text, sub line and "vs. baseline" change. -#}
+{% macro cell_content(cell) -%}
+{{ cell.text }}
+{%- if cell.sub %}<div class="sub">{{ cell.sub }}</div>{% endif %}
+{%- if cell.delta %}{{ delta(cell.delta) }}{% endif %}
+{%- endmacro %}
+
+{% macro mono_td(cell) -%}
+<td class="mono{% if cell.tone %} {{ tone_classes[cell.tone] }}{% endif %}">
+  {{- cell_content(cell) }}</td>
+{%- endmacro %}
+
+{#- 'N× faster MTTR' or 'N× slower MTTR'. -#}
+{% macro ratio(r) -%}
+<b class="{{ tone_classes[r.tone] }}">{{ r.text }}</b>
+{%- endmacro %}
+
+{#- Mini stacked bar of each phase group's share of MTTR plus a text summary
+whose parts, e.g. '18% Wait', do not wrap. -#}
+{% macro phase_share(share) -%}
+{% if share is none %}
+<span class="mini-sub">No recovery incidents</span>
+{%- else %}
+<div class="mini-bar">
+  {%- for seg in share.segments -%}
+  <div class="mini-seg" style="width:{{ '%.1f'|format(seg.width_pct) }}%;background:{{ phase_colors[seg.group] }}"></div>
+  {%- endfor -%}
+</div><div class="mini-sub">
+  {%- for part in share.parts %}{{ nowrap(part) }}{% if not loop.last %} · {% endif %}{% endfor -%}
+</div>
+{%- endif %}
+{%- endmacro %}
+
+{#- The two largest phase groups, plus the MTTR speed-up vs. the baseline. -#}
+{% macro bottleneck(b) -%}
+{{ b.text }}{% if b.ratio %} · {{ ratio(b.ratio) }}{% endif %}
+{%- endmacro %}
+
+{#- The workload id breaks only at a <wbr> after each '_' (td.wl does not
+wrap), so long ids such as long_snake_case_run_id wrap but restart-4x1k-1
+does not. -#}
+{% macro workload_id(row) -%}
+{% if row.timeline_url %}<a href="{{ row.timeline_url }}" target="_blank">{% endif %}
+{%- for part in row.workload_id.split('_') %}{{ part }}{% if not loop.last %}_<wbr>{% endif %}{% endfor %}
+{%- if row.timeline_url %}</a>{% endif %}
+{%- endmacro %}
+
+{#- A table cell with the given content and optional CSS class. -#}
+{% macro td(content, css_class='') -%}
+<td{% if css_class %} class="{{ css_class }}"{% endif %}>{{ content }}</td>
+{%- endmacro %}
+
+{#- One row of the cross-run comparison table. -#}
+{% macro summary_row(row, show_model_column) -%}
+<tr>
+  {%- if show_model_column %}<td class="model"><b>{{ row.model }}</b></td>{% endif %}
+  {{- td(cell_content(row.mode)) }}
+  {{- td(workload_id(row), 'mono wl') }}
+  {{- mono_td(row.scale) }}
+  {{- mono_td(row.goodput) }}
+  {{- mono_td(row.incidents) }}
+  {{- mono_td(row.mttr) }}
+  {{- mono_td(row.time_to_recover) }}
+  {{- mono_td(row.lost_progress) }}
+  {{- td(phase_share(row.phase_share)) }}
+  {{- td(bottleneck(row.bottleneck)) }}</tr>
+{%- endmacro %}
+
+{#- The cross-run comparison table; see compare_model.summary_table. -#}
+{% macro summary_table(table) -%}
+{% set span = table.columns|length %}
+<div class="table-wrap"><table class="summary">
+<thead><tr>
+  {%- for column in table.columns %}<th>{{ column }}</th>{% endfor -%}
+</tr></thead>
+<tbody>
+{% for group in table.groups %}
+{% if group.header %}
+<tr class="group-row"><td colspan="{{ span }}">{{ group.header }}</td></tr>
+{% endif %}
+{% if group.note %}
+<tr class="group-note"><td colspan="{{ span }}">{{ group.note }}</td></tr>
+{% endif %}
+{% for row in group.rows %}
+{{ summary_row(row, table.show_model_column) }}
+{% endfor %}
+{% endfor %}
+</tbody>
+</table></div>
+{%- endmacro %}
+
+{#- A duration of a breakdown table, in bold with its share of MTTR. -#}
+{% macro breakdown_cell(cell) -%}
+{% if cell.share %}
+<td class="num"><b>{{ cell.value }}</b><div class="sub">{{ cell.share }}</div></td>
+{%- else %}
+<td class="num">{{ cell.value }}</td>
+{%- endif %}
+{%- endmacro %}
+
+{#- A phase group or sub-phase table under a Recovery anatomy chart. -#}
+{% macro breakdown_table(table) -%}
+<div class="table-wrap"><table class="cmp">
+<thead><tr><th>{{ table.first_header }}</th>
+  {%- for column in table.columns %}<th class="num">{{ column.title }}
+    {%- if column.sub %}<div class="sub">{{ column.sub }}</div>{% endif %}</th>
+  {%- endfor %}</tr></thead>
+<tbody>
+{% for row in table.rows %}
+{% set row_class = row_classes.get(row.kind, '') %}
+<tr{% if row_class %} class="{{ row_class }}"{% endif %}><td>
+  {%- if row.group %}<span class="chip" style="background:{{ phase_colors[row.group] }}"></span>{% endif %}
+  {{- row.label }}</td>
+  {%- for cell in row.cells %}{{ breakdown_cell(cell) }}{% endfor %}</tr>
+{% endfor %}
+</tbody>
+</table></div>
+{%- endmacro %}
+
+{#- One Recovery anatomy chart card of a group: the plotly chart (Markup built
+by compare.py) and, collapsed under it, the group's phase-group and sub-phase
+tables. -#}
+{% macro chart_card(card, chart) -%}
+<div class="card plot-card">
+<h3><span>{{ card.heading }}</span><span class="hint">Mean per incident · hover a
+  bar for the sub-phase breakdown · camera icon downloads a PNG</span></h3>
+<div class="chart-scroll">{{ chart }}</div>
+<details class="breakdown"><summary>Breakdown tables: phase groups and the 10
+  recovery sub-phases, mean per incident</summary>
+{{ breakdown_table(card.group_table) }}
+{{ breakdown_table(card.phase_table) }}
+</details>
+</div>
+{%- endmacro %}

@@ -51,6 +51,7 @@ test = [
 # The goodput timeline tool: python -m ml_goodput_measurement.timeline
 timeline = [
   "absl-py",
+  "jinja2>=3.0",
   "pandas>=1.3.0",
   "plotly>=5.0.0",
 ]

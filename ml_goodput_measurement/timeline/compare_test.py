@@ -26,9 +26,12 @@ import threading
 from unittest import mock
 
 from absl.testing import absltest
-
 from cloud_goodput.ml_goodput_measurement.timeline import compare
+from cloud_goodput.ml_goodput_measurement.timeline import compare_data
+from cloud_goodput.ml_goodput_measurement.timeline import compare_model
+from cloud_goodput.ml_goodput_measurement.timeline import formatting
 from cloud_goodput.ml_goodput_measurement.timeline import metrics
+from cloud_goodput.ml_goodput_measurement.timeline.figures import compare as compare_figures
 
 # One run with steps 0-2, then a single run, no interruption.
 _SINGLE_RUN = [
@@ -184,23 +187,46 @@ _PATHWAYS_CREATE = _jobset_create(
 class PhaseGroupTest(absltest.TestCase):
 
   def test_groups_cover_every_phase_once(self):
-    phases = [p for g in compare.PHASE_GROUPS for p in g.phases]
+    phases = [p for g in compare_data.PHASE_GROUPS for p in g.phases]
     self.assertCountEqual(phases, metrics.RECOVERY_PHASE_ORDER)
-    keys = [g.key for g in compare.PHASE_GROUPS]
+    keys = [g.key for g in compare_data.PHASE_GROUPS]
     self.assertLen(set(keys), len(keys))
+
+
+class ReExportTest(absltest.TestCase):
+
+  def test_compare_re_exports_data_layer(self):
+    # main.py only imports compare.
+    for name in (
+        'WorkloadSpec',
+        'load_config',
+        'load_entries',
+        'load_workloads',
+        'read_entries_file',
+        'display_name',
+        'summarize_workload',
+        'check_baselines',
+    ):
+      self.assertIs(getattr(compare, name), getattr(compare_data, name))
+    self.assertIs(
+        compare.build_comparison_figure,
+        compare_figures.build_comparison_figure,
+    )
 
 
 class SpecTest(absltest.TestCase):
 
   def test_parse_shape(self):
-    self.assertEqual(compare.parse_shape('restart-4x1k-0110-2'), '4\u00d71k')
-    self.assertEqual(compare.parse_shape('user-2x1k-0110-01'), '2\u00d71k')
-    self.assertEqual(compare.parse_shape('snapshot-3x4-1'), '3\u00d74')
-    self.assertEqual(compare.parse_shape('long_snake_case_run_id'), '')
-    self.assertEqual(compare.parse_shape('box2x1kx'), '')
+    self.assertEqual(
+        compare_data.parse_shape('restart-4x1k-0110-2'), '4\u00d71k'
+    )
+    self.assertEqual(compare_data.parse_shape('user-2x1k-0110-01'), '2\u00d71k')
+    self.assertEqual(compare_data.parse_shape('snapshot-3x4-1'), '3\u00d74')
+    self.assertEqual(compare_data.parse_shape('long_snake_case_run_id'), '')
+    self.assertEqual(compare_data.parse_shape('box2x1kx'), '')
 
   def test_config_from_dict(self):
-    config = compare.config_from_dict(
+    config = compare_data.config_from_dict(
         {
             'title': 'Recovery anatomy',
             'description': 'Three recovery modes.',
@@ -231,8 +257,8 @@ class SpecTest(absltest.TestCase):
     self.assertEqual(
         config.groups,
         [
-            compare.GroupInfo('Fuji-70B', '2× v5p-128'),
-            compare.GroupInfo('Fuji-7B'),
+            compare_data.GroupInfo('Fuji-70B', '2× v5p-128'),
+            compare_data.GroupInfo('Fuji-7B'),
         ],
     )
     a, b = config.workloads
@@ -249,27 +275,29 @@ class SpecTest(absltest.TestCase):
 
   def test_config_errors(self):
     with self.assertRaisesRegex(ValueError, 'workloads'):
-      compare.config_from_dict({'title': 'x'})
+      compare_data.config_from_dict({'title': 'x'})
     with self.assertRaisesRegex(ValueError, 'Unknown config keys'):
-      compare.config_from_dict({'workloads': ['a'], 'titel': 'x'})
+      compare_data.config_from_dict({'workloads': ['a'], 'titel': 'x'})
     with self.assertRaisesRegex(ValueError, 'Unknown workload keys'):
-      compare.config_from_dict({'workloads': [{'workload_id': 'a', 'x': 1}]})
+      compare_data.config_from_dict(
+          {'workloads': [{'workload_id': 'a', 'x': 1}]}
+      )
     with self.assertRaisesRegex(ValueError, 'workload_id'):
-      compare.config_from_dict({'workloads': [{'label': 'a'}]})
+      compare_data.config_from_dict({'workloads': [{'label': 'a'}]})
     with self.assertRaisesRegex(ValueError, 'Unknown group keys'):
-      compare.config_from_dict(
+      compare_data.config_from_dict(
           {'workloads': ['a'], 'groups': [{'name': 'g', 'desc': 'x'}]}
       )
     with self.assertRaisesRegex(ValueError, 'without a name'):
-      compare.config_from_dict(
+      compare_data.config_from_dict(
           {'workloads': ['a'], 'groups': [{'description': 'x'}]}
       )
     with self.assertRaisesRegex(ValueError, 'groups'):
-      compare.config_from_dict({'workloads': ['a'], 'groups': 'g'})
+      compare_data.config_from_dict({'workloads': ['a'], 'groups': 'g'})
 
   def test_timeline_url_is_relative_or_http(self):
     for url in ('runs/a.html', 'https://example.com/a.html', ''):
-      spec = compare.WorkloadSpec.from_dict(
+      spec = compare_data.WorkloadSpec.from_dict(
           {'workload_id': 'a', 'timeline_url': url}
       )
       self.assertEqual(spec.timeline_url, url)
@@ -282,24 +310,24 @@ class SpecTest(absltest.TestCase):
         'java\tscript:alert(1)',
     ):
       with self.assertRaisesRegex(ValueError, 'timeline_url'):
-        compare.WorkloadSpec.from_dict(
+        compare_data.WorkloadSpec.from_dict(
             {'workload_id': 'a', 'timeline_url': url}
         )
 
   def test_format_scale_chips(self):
-    self.assertEqual(compare.format_scale_chips('4×1k'), '4×1k (4,096)')
-    self.assertEqual(compare.format_scale_chips('2x128'), '2x128 (256)')
-    self.assertEqual(compare.format_scale_chips('v5p-128'), 'v5p-128')
-    self.assertEqual(compare.format_scale_chips(''), '')
-    self.assertEqual(compare.shape_chips('2\u00d71K'), 2048)
-    self.assertIsNone(compare.shape_chips('2\u00d7 v5p-128'))
-    self.assertEqual(compare.format_chips(1024), '1k')
-    self.assertEqual(compare.format_chips(4096), '4k')
-    self.assertEqual(compare.format_chips(64), '64')
-    self.assertEqual(compare.format_chips(1536), '1536')
+    self.assertEqual(compare_data.format_scale_chips('4×1k'), '4×1k (4,096)')
+    self.assertEqual(compare_data.format_scale_chips('2x128'), '2x128 (256)')
+    self.assertEqual(compare_data.format_scale_chips('v5p-128'), 'v5p-128')
+    self.assertEqual(compare_data.format_scale_chips(''), '')
+    self.assertEqual(compare_data.shape_chips('2\u00d71K'), 2048)
+    self.assertIsNone(compare_data.shape_chips('2\u00d7 v5p-128'))
+    self.assertEqual(compare_data.format_chips(1024), '1k')
+    self.assertEqual(compare_data.format_chips(4096), '4k')
+    self.assertEqual(compare_data.format_chips(64), '64')
+    self.assertEqual(compare_data.format_chips(1536), '1536')
 
   def test_config_model_group_and_baseline(self):
-    config = compare.config_from_dict({
+    config = compare_data.config_from_dict({
         'model': 'Llama-405B',
         'workloads': [
             'a',
@@ -318,18 +346,18 @@ class SpecTest(absltest.TestCase):
     self.assertEqual(d.model, 'Llama-405B')
     self.assertEqual(d.group, 'Llama-405B \u00b7 2\u00d71k')
     # A top-level group is a default too.
-    config = compare.config_from_dict({'group': 'G', 'workloads': ['x']})
+    config = compare_data.config_from_dict({'group': 'G', 'workloads': ['x']})
     self.assertEqual(config.workloads[0].group, 'G')
 
   def test_baseline_errors(self):
     with self.assertRaisesRegex(ValueError, 'must be true or false'):
-      compare.config_from_dict(
+      compare_data.config_from_dict(
           {'workloads': [{'workload_id': 'a', 'baseline': 'yes'}]}
       )
     # At most one baseline per group; other groups have their own. Group
     # names match without case and spaces, and with x for ×.
     with self.assertRaisesRegex(ValueError, "in group 'M · 2×1k': a, b"):
-      compare.config_from_dict({
+      compare_data.config_from_dict({
           'workloads': [
               {'workload_id': 'a', 'group': 'M · 2×1k', 'baseline': True},
               {'workload_id': 'b', 'group': 'm·2x1k', 'baseline': True},
@@ -338,7 +366,7 @@ class SpecTest(absltest.TestCase):
       })
     # Workloads without a group are grouped by model and scale later, so
     # group_summaries checks them.
-    config = compare.config_from_dict({
+    config = compare_data.config_from_dict({
         'model': 'M',
         'workloads': [
             {'workload_id': 'a-2x1k-1', 'baseline': True},
@@ -355,7 +383,7 @@ class SpecTest(absltest.TestCase):
             {'workloads': [{'workload_id': 'wl', 'entries_path': 'wl.json'}]}
         ),
     ).full_path
-    config = compare.load_config(path)
+    config = compare_data.load_config(path)
     self.assertEqual(
         config.workloads[0].entries_path,
         os.path.join(config_dir.full_path, 'wl.json'),
@@ -379,43 +407,45 @@ class LoadEntriesTest(absltest.TestCase):
     path = self.create_tempfile(
         'entries.json', content=json.dumps(_SINGLE_RUN)
     ).full_path
-    spec = compare.WorkloadSpec(workload_id='wl', entries_path=path)
-    with mock.patch.object(compare.log_fetcher, 'fetch_log_entries') as fetch:
-      self.assertEqual(compare.load_entries(spec, 'proj'), _SINGLE_RUN)
+    spec = compare_data.WorkloadSpec(workload_id='wl', entries_path=path)
+    with mock.patch.object(
+        compare_data.log_fetcher, 'fetch_log_entries'
+    ) as fetch:
+      self.assertEqual(compare_data.load_entries(spec, 'proj'), _SINGLE_RUN)
     fetch.assert_not_called()
 
   def test_fetch_uses_cache_for_same_query(self):
     cache_dir = self.create_tempdir().full_path
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='wl', start_time='2026-01-01T00:00:00Z'
     )
     with mock.patch.object(
-        compare.log_fetcher,
+        compare_data.log_fetcher,
         'fetch_log_entries',
         return_value=_timed(_SINGLE_RUN),
     ) as fetch:
-      first = compare.load_entries(spec, 'proj', cache_dir=cache_dir)
-      second = compare.load_entries(spec, 'proj', cache_dir=cache_dir)
+      first = compare_data.load_entries(spec, 'proj', cache_dir=cache_dir)
+      second = compare_data.load_entries(spec, 'proj', cache_dir=cache_dir)
       fetch.assert_called_once_with('proj', 'wl', '2026-01-01T00:00:00Z', None)
       # An earlier start time is not in the cache, so it is fetched again.
       spec.start_time = '2025-12-31T00:00:00Z'
-      compare.load_entries(spec, 'proj', cache_dir=cache_dir)
+      compare_data.load_entries(spec, 'proj', cache_dir=cache_dir)
       self.assertEqual(fetch.call_count, 2)
     self.assertEqual(first, _SINGLE_RUN)
     self.assertEqual(second, _SINGLE_RUN)
     # A cache file can be used as entries_path.
-    cached = compare.WorkloadSpec(
+    cached = compare_data.WorkloadSpec(
         workload_id='wl', entries_path=os.path.join(cache_dir, 'wl.json')
     )
-    self.assertEqual(compare.load_entries(cached, 'proj'), _SINGLE_RUN)
+    self.assertEqual(compare_data.load_entries(cached, 'proj'), _SINGLE_RUN)
 
   def test_workload_id_is_checked_before_the_cache_is_read(self):
     cache_dir = self.create_tempdir().full_path
-    spec = compare.WorkloadSpec(workload_id='../x')
+    spec = compare_data.WorkloadSpec(workload_id='../x')
     with self.assertRaisesRegex(ValueError, 'Invalid workload_id'):
-      compare.load_entries(spec, 'proj', cache_dir=cache_dir)
+      compare_data.load_entries(spec, 'proj', cache_dir=cache_dir)
     with self.assertRaisesRegex(ValueError, 'Invalid workload_id'):
-      compare.load_jobset(
+      compare_data.load_jobset(
           spec,
           'proj',
           datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc),
@@ -425,15 +455,15 @@ class LoadEntriesTest(absltest.TestCase):
   def test_unreadable_cache_is_fetched_again(self):
     cache_dir = self.create_tempdir()
     cache_dir.create_file('wl.json', content='{"query": ')  # Truncated.
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='wl', start_time='2026-01-01T00:00:00Z'
     )
     with mock.patch.object(
-        compare.log_fetcher,
+        compare_data.log_fetcher,
         'fetch_log_entries',
         return_value=_timed(_SINGLE_RUN),
     ) as fetch:
-      entries = compare.load_entries(
+      entries = compare_data.load_entries(
           spec, 'proj', cache_dir=cache_dir.full_path
       )
     self.assertEqual(entries, _SINGLE_RUN)
@@ -448,33 +478,33 @@ class LoadEntriesTest(absltest.TestCase):
   def test_cache_write_failure_keeps_entries(self):
     # The cache directory cannot be created below a regular file.
     blocker = self.create_tempfile('blocker')
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='wl', start_time='2026-01-01T00:00:00Z'
     )
     with mock.patch.object(
-        compare.log_fetcher,
+        compare_data.log_fetcher,
         'fetch_log_entries',
         return_value=_timed(_SINGLE_RUN),
     ):
-      entries = compare.load_entries(
+      entries = compare_data.load_entries(
           spec, 'proj', cache_dir=os.path.join(blocker.full_path, 'cache')
       )
     self.assertEqual(entries, _SINGLE_RUN)
 
   def test_cache_covers_narrower_time_range(self):
     cache_dir = self.create_tempdir().full_path
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='wl',
         start_time='2026-01-01T00:00:00Z',
         end_time='2026-01-01T01:00:00Z',
     )
     # Entries at 00:00, 00:01, ..., 00:04.
     with mock.patch.object(
-        compare.log_fetcher,
+        compare_data.log_fetcher,
         'fetch_log_entries',
         return_value=_timed(_SINGLE_RUN),
     ) as fetch:
-      compare.load_entries(spec, 'proj', cache_dir=cache_dir)
+      compare_data.load_entries(spec, 'proj', cache_dir=cache_dir)
       # From 00:01 (in another time zone) to 00:03, both included.
       narrower = dataclasses.replace(
           spec,
@@ -482,19 +512,19 @@ class LoadEntriesTest(absltest.TestCase):
           end_time='2026-01-01T00:03:00Z',
       )
       self.assertEqual(
-          compare.load_entries(narrower, 'proj', cache_dir=cache_dir),
+          compare_data.load_entries(narrower, 'proj', cache_dir=cache_dir),
           _SINGLE_RUN[1:4],
       )
       # Without a time range, all cached entries.
       unbounded = dataclasses.replace(spec, start_time=None, end_time=None)
       self.assertEqual(
-          compare.load_entries(unbounded, 'proj', cache_dir=cache_dir),
+          compare_data.load_entries(unbounded, 'proj', cache_dir=cache_dir),
           _SINGLE_RUN,
       )
       fetch.assert_called_once()
       # A later end time is not in the cache.
       later = dataclasses.replace(spec, end_time='2026-01-01T02:00:00Z')
-      compare.load_entries(later, 'proj', cache_dir=cache_dir)
+      compare_data.load_entries(later, 'proj', cache_dir=cache_dir)
       self.assertEqual(fetch.call_count, 2)
     # The new time range replaces the cached one.
     with open(os.path.join(cache_dir, 'wl.json'), encoding='utf-8') as f:
@@ -505,38 +535,41 @@ class LoadEntriesTest(absltest.TestCase):
 
   def test_refresh_fetches_again(self):
     cache_dir = self.create_tempdir().full_path
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='wl', start_time='2026-01-01T00:00:00Z'
     )
     with mock.patch.object(
-        compare.log_fetcher,
+        compare_data.log_fetcher,
         'fetch_log_entries',
         side_effect=[_timed(_SINGLE_RUN[:2]), _timed(_SINGLE_RUN)],
     ) as fetch:
-      compare.load_entries(spec, 'proj', cache_dir=cache_dir)
+      compare_data.load_entries(spec, 'proj', cache_dir=cache_dir)
       self.assertEqual(
-          compare.load_entries(spec, 'proj', cache_dir=cache_dir, refresh=True),
+          compare_data.load_entries(
+              spec, 'proj', cache_dir=cache_dir, refresh=True
+          ),
           _SINGLE_RUN,
       )
       # The refreshed entries replace the cached ones.
       self.assertEqual(
-          compare.load_entries(spec, 'proj', cache_dir=cache_dir), _SINGLE_RUN
+          compare_data.load_entries(spec, 'proj', cache_dir=cache_dir),
+          _SINGLE_RUN,
       )
     self.assertEqual(fetch.call_count, 2)
 
   def test_empty_result_is_cached(self):
     cache_dir = self.create_tempdir().full_path
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='wl',
         start_time='2026-01-01T00:00:00Z',
         end_time='2026-01-01T01:00:00Z',
     )
     with mock.patch.object(
-        compare.log_fetcher, 'fetch_log_entries', return_value=[]
+        compare_data.log_fetcher, 'fetch_log_entries', return_value=[]
     ) as fetch:
       for _ in range(2):
         self.assertEqual(
-            compare.load_entries(spec, 'proj', cache_dir=cache_dir), []
+            compare_data.load_entries(spec, 'proj', cache_dir=cache_dir), []
         )
     fetch.assert_called_once()
 
@@ -552,50 +585,52 @@ class LoadEntriesTest(absltest.TestCase):
     cache_dir.create_file(
         'wl.json', content=json.dumps({'query': query, 'entries': _SINGLE_RUN})
     )
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='wl',
         start_time=query['start_time'],
         end_time=query['end_time'],
     )
     with mock.patch.object(
-        compare.log_fetcher,
+        compare_data.log_fetcher,
         'fetch_log_entries',
         return_value=_timed(_SINGLE_RUN),
     ) as fetch:
       self.assertEqual(
-          compare.load_entries(spec, 'proj', cache_dir=cache_dir.full_path),
+          compare_data.load_entries(
+              spec, 'proj', cache_dir=cache_dir.full_path
+          ),
           _SINGLE_RUN,
       )
       fetch.assert_not_called()
       spec.end_time = '2026-01-01T00:30:00Z'
-      compare.load_entries(spec, 'proj', cache_dir=cache_dir.full_path)
+      compare_data.load_entries(spec, 'proj', cache_dir=cache_dir.full_path)
       fetch.assert_called_once()
 
   def test_note_when_cache_was_read_before_end_of_range(self):
     cache_dir = self.create_tempdir().full_path
     # Without an end time, logs written after the read are not in the cache.
-    running = compare.WorkloadSpec(
+    running = compare_data.WorkloadSpec(
         workload_id='running', start_time='2020-01-01T00:00:00Z'
     )
     # A time range that ended before the read.
-    done = compare.WorkloadSpec(
+    done = compare_data.WorkloadSpec(
         workload_id='done',
         start_time='2020-01-01T00:00:00Z',
         end_time='2020-01-02T00:00:00Z',
     )
     with mock.patch.object(
-        compare.log_fetcher,
+        compare_data.log_fetcher,
         'fetch_log_entries',
         return_value=_timed(_SINGLE_RUN, start='2020-01-01T00:00:00+00:00'),
     ):
       for spec in (running, done):
-        compare.load_entries(spec, 'proj', cache_dir=cache_dir)
+        compare_data.load_entries(spec, 'proj', cache_dir=cache_dir)
       with contextlib.redirect_stdout(io.StringIO()) as out:
-        compare.load_entries(running, 'proj', cache_dir=cache_dir)
+        compare_data.load_entries(running, 'proj', cache_dir=cache_dir)
       self.assertIn(', read at ', out.getvalue())
       self.assertIn('NOTE: the cache was read before the end', out.getvalue())
       with contextlib.redirect_stdout(io.StringIO()) as out:
-        compare.load_entries(done, 'proj', cache_dir=cache_dir)
+        compare_data.load_entries(done, 'proj', cache_dir=cache_dir)
       self.assertIn('Using cached entries', out.getvalue())
       self.assertNotIn('NOTE', out.getvalue())
 
@@ -612,11 +647,11 @@ class LoadWorkloadsTest(absltest.TestCase):
       barrier.wait()
       return _timed(_SINGLE_RUN)
 
-    specs = [compare.WorkloadSpec(workload_id=w) for w in ('a', 'b', 'c')]
+    specs = [compare_data.WorkloadSpec(workload_id=w) for w in ('a', 'b', 'c')]
     with mock.patch.object(
-        compare.log_fetcher, 'fetch_log_entries', side_effect=fetch
+        compare_data.log_fetcher, 'fetch_log_entries', side_effect=fetch
     ):
-      loaded = compare.load_workloads(specs, 'proj', max_parallel=3)
+      loaded = compare_data.load_workloads(specs, 'proj', max_parallel=3)
     self.assertEqual([w.error for w in loaded], ['', '', ''])
     # Results keep the order of the specs, so the baseline stays first.
     self.assertEqual([w.spec.workload_id for w in loaded], ['a', 'b', 'c'])
@@ -629,12 +664,13 @@ class LoadWorkloadsTest(absltest.TestCase):
       return [] if workload_id == 'empty' else _timed(_SINGLE_RUN)
 
     specs = [
-        compare.WorkloadSpec(workload_id=w) for w in ('ok', 'slow', 'empty')
+        compare_data.WorkloadSpec(workload_id=w)
+        for w in ('ok', 'slow', 'empty')
     ]
     with mock.patch.object(
-        compare.log_fetcher, 'fetch_log_entries', side_effect=fetch
+        compare_data.log_fetcher, 'fetch_log_entries', side_effect=fetch
     ):
-      ok, slow, empty = compare.load_workloads(specs, 'proj')
+      ok, slow, empty = compare_data.load_workloads(specs, 'proj')
     self.assertEqual(ok.error, '')
     self.assertEqual(ok.entries, _SINGLE_RUN)
     self.assertIn('DEADLINE_EXCEEDED', slow.error)
@@ -645,10 +681,10 @@ class LoadWorkloadsTest(absltest.TestCase):
 class JobSetTest(absltest.TestCase):
 
   def test_pathways_jobset(self):
-    info = compare.parse_jobset_request(_PATHWAYS_CREATE)
+    info = compare_data.parse_jobset_request(_PATHWAYS_CREATE)
     self.assertEqual(
         info,
-        compare.JobSetInfo(
+        compare_data.JobSetInfo(
             name='pw-restart-2x1k-1',
             model_name='llama3.1-405b',
             slices=2,
@@ -665,7 +701,7 @@ class JobSetTest(absltest.TestCase):
   def test_mcjax_jobset(self):
     # One TPU job with model_name in its args; the TPU limit is a number.
     args = ['--megascale_num_slices=2', '--model_name="llama3.1-8b"']
-    info = compare.parse_jobset_request(
+    info = compare_data.parse_jobset_request(
         _jobset_create(
             'mcjax-1',
             _replicated_job(
@@ -683,11 +719,11 @@ class JobSetTest(absltest.TestCase):
     create = _jobset_create(
         'j', _replicated_job('slice-job', 1, 1, [_container('c', args, tpu=4)])
     )
-    self.assertEqual(compare.parse_jobset_request(create).model_name, 'y')
+    self.assertEqual(compare_data.parse_jobset_request(create).model_name, 'y')
 
   def test_unknown_scale(self):
     # TPU jobs with different chips per slice: only the slice count is known.
-    info = compare.parse_jobset_request(
+    info = compare_data.parse_jobset_request(
         _jobset_create(
             'j',
             _replicated_job('a', 1, 256, [_container('c', tpu=4)]),
@@ -704,45 +740,53 @@ class JobSetTest(absltest.TestCase):
     cpu_only = _jobset_create(
         'j', _replicated_job('cpu', 1, 1, [_container('c', ['echo'])])
     )
-    self.assertIsNone(compare.parse_jobset_request(cpu_only))
-    self.assertIsNone(compare.parse_jobset_request({}))
+    self.assertIsNone(compare_data.parse_jobset_request(cpu_only))
+    self.assertIsNone(compare_data.parse_jobset_request({}))
 
   def test_jobset_warnings(self):
-    jobset = compare.JobSetInfo(
+    jobset = compare_data.JobSetInfo(
         model_name='llama3.1-405b', slices=2, chips_per_slice=1024
     )
     # The same model and scale, spelled differently: no warnings.
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='pw-2X1K-1',
         model='Llama-3.1-405B',
         shape='2x1024',
         group='Llama-3.1-405B \u00b7 2\u00d71k',
     )
-    self.assertEqual(compare.jobset_warnings(spec, jobset), [])
-    spec = compare.WorkloadSpec(
+    self.assertEqual(compare_data.jobset_warnings(spec, jobset), [])
+    spec = compare_data.WorkloadSpec(
         workload_id='pw-4x1k-1',
         model='Llama-3.1-8B',
         shape='4\u00d71k',
         group='Llama \u00b7 4\u00d71k',
     )
     self.assertEqual(
-        compare.jobset_warnings(spec, jobset),
+        compare_data.jobset_warnings(spec, jobset),
         [
-            "shape 4×1k in the config differs from the JobSet's 2×1k;"
-            ' using 2×1k.',
-            "shape 4×1k in the workload id differs from the JobSet's 2×1k;"
-            ' using 2×1k.',
-            "shape 4×1k in group 'Llama · 4×1k' differs from the JobSet's"
-            ' 2×1k.',
-            "model 'Llama-3.1-8B' in the config differs from the JobSet's"
-            " model_name 'llama3.1-405b'; showing 'Llama-3.1-8B'.",
+            (
+                "shape 4×1k in the config differs from the JobSet's 2×1k;"
+                ' using 2×1k.'
+            ),
+            (
+                "shape 4×1k in the workload id differs from the JobSet's 2×1k;"
+                ' using 2×1k.'
+            ),
+            (
+                "shape 4×1k in group 'Llama · 4×1k' differs from the JobSet's"
+                ' 2×1k.'
+            ),
+            (
+                "model 'Llama-3.1-8B' in the config differs from the JobSet's"
+                " model_name 'llama3.1-405b'; showing 'Llama-3.1-8B'."
+            ),
         ],
     )
     # A group with a scale range is not checked.
-    spec = compare.WorkloadSpec(
+    spec = compare_data.WorkloadSpec(
         workload_id='w', group='L \u00b7 2\u00d764\u20134\u00d71k'
     )
-    self.assertEqual(compare.jobset_warnings(spec, jobset), [])
+    self.assertEqual(compare_data.jobset_warnings(spec, jobset), [])
 
   def test_first_event_time(self):
     t = datetime.datetime(2026, 1, 20, 19, 57, 1, tzinfo=datetime.timezone.utc)
@@ -751,22 +795,24 @@ class JobSetTest(absltest.TestCase):
         {'job_start_time': str(t.timestamp())},  # Numeric strings count too.
         {'elastic_wait_event_type': 'elastic_slice_down'},
     ]
-    self.assertEqual(compare._first_event_time(entries), t)
+    self.assertEqual(compare_data._first_event_time(entries), t)
     # The test logs do not have Unix times.
-    self.assertIsNone(compare._first_event_time(_SINGLE_RUN))
+    self.assertIsNone(compare_data._first_event_time(_SINGLE_RUN))
 
   def test_load_jobset_window_and_cache(self):
     cache_dir = self.create_tempdir().full_path
-    spec = compare.WorkloadSpec(workload_id='restart-2x1k-1')
+    spec = compare_data.WorkloadSpec(workload_id='restart-2x1k-1')
     utc = datetime.timezone.utc
     first_event = datetime.datetime(2026, 1, 20, 19, 57, tzinfo=utc)
     with mock.patch.object(
-        compare.log_fetcher,
+        compare_data.log_fetcher,
         'fetch_jobset_create',
         return_value=_PATHWAYS_CREATE,
     ) as fetch:
-      info = compare.load_jobset(spec, 'proj', first_event, cache_dir=cache_dir)
-      cached = compare.load_jobset(
+      info = compare_data.load_jobset(
+          spec, 'proj', first_event, cache_dir=cache_dir
+      )
+      cached = compare_data.load_jobset(
           spec, 'proj', first_event, cache_dir=cache_dir
       )
     # From 2 days before to 10 minutes after the first goodput event.
@@ -779,13 +825,15 @@ class JobSetTest(absltest.TestCase):
     self.assertEqual(info.shape, '2\u00d71k')
     self.assertEqual(cached, info)
     # When no create entry is found, that is cached too.
-    other = compare.WorkloadSpec(workload_id='other')
+    other = compare_data.WorkloadSpec(workload_id='other')
     with mock.patch.object(
-        compare.log_fetcher, 'fetch_jobset_create', return_value=None
+        compare_data.log_fetcher, 'fetch_jobset_create', return_value=None
     ) as fetch:
       for _ in range(2):
         self.assertIsNone(
-            compare.load_jobset(other, 'proj', first_event, cache_dir=cache_dir)
+            compare_data.load_jobset(
+                other, 'proj', first_event, cache_dir=cache_dir
+            )
         )
     fetch.assert_called_once()
     self.assertCountEqual(
@@ -809,24 +857,26 @@ class JobSetTest(absltest.TestCase):
       return _PATHWAYS_CREATE if workload_id == 'ok' else None
 
     specs = [
-        compare.WorkloadSpec(workload_id='ok', model='Llama-3.1-8B'),
-        compare.WorkloadSpec(workload_id='missing'),
-        compare.WorkloadSpec(workload_id='broken'),
+        compare_data.WorkloadSpec(workload_id='ok', model='Llama-3.1-8B'),
+        compare_data.WorkloadSpec(workload_id='missing'),
+        compare_data.WorkloadSpec(workload_id='broken'),
     ]
     with (
         mock.patch.object(
-            compare.log_fetcher,
+            compare_data.log_fetcher,
             'fetch_log_entries',
             return_value=_timed(entries),
         ),
         mock.patch.object(
-            compare.log_fetcher, 'fetch_jobset_create', side_effect=fetch_jobset
+            compare_data.log_fetcher,
+            'fetch_jobset_create',
+            side_effect=fetch_jobset,
         ),
     ):
-      ok, missing, broken = compare.load_workloads(
+      ok, missing, broken = compare_data.load_workloads(
           specs, 'proj', jobset_lookup=True
       )
-      (not_looked_up,) = compare.load_workloads(specs[:1], 'proj')
+      (not_looked_up,) = compare_data.load_workloads(specs[:1], 'proj')
     self.assertEqual(ok.jobset.shape, '2\u00d71k')
     self.assertEqual(
         ok.messages,
@@ -855,7 +905,7 @@ class JobSetTest(absltest.TestCase):
     self.assertEqual(not_looked_up.messages, [])
 
   def test_load_jobset_retries_quota_errors(self):
-    spec = compare.WorkloadSpec(workload_id='restart-2x1k-1')
+    spec = compare_data.WorkloadSpec(workload_id='restart-2x1k-1')
     first_event = datetime.datetime(
         2026, 1, 20, 19, 57, tzinfo=datetime.timezone.utc
     )
@@ -863,10 +913,12 @@ class JobSetTest(absltest.TestCase):
         side_effect=[RuntimeError('429 Quota exceeded'), _PATHWAYS_CREATE]
     )
     with (
-        mock.patch.object(compare.log_fetcher, 'fetch_jobset_create', fetch),
-        mock.patch.object(compare.time, 'sleep') as sleep,
+        mock.patch.object(
+            compare_data.log_fetcher, 'fetch_jobset_create', fetch
+        ),
+        mock.patch.object(compare_data.time, 'sleep') as sleep,
     ):
-      info = compare.load_jobset(spec, 'proj', first_event)
+      info = compare_data.load_jobset(spec, 'proj', first_event)
     self.assertEqual(info.shape, '2\u00d71k')
     self.assertEqual(fetch.call_count, 2)
     sleep.assert_called_once_with(5)
@@ -881,24 +933,24 @@ class JobSetTest(absltest.TestCase):
         {'step_count': 0, 'step_start_time': t0 + 60},
     ]
     specs = [
-        compare.WorkloadSpec(
+        compare_data.WorkloadSpec(
             workload_id='restart-2x1k-1', start_time='2026-01-20T00:00:00Z'
         )
     ]
     with (
         mock.patch.object(
-            compare.log_fetcher,
+            compare_data.log_fetcher,
             'fetch_log_entries',
             return_value=_timed(entries),
         ) as fetch,
         mock.patch.object(
-            compare.log_fetcher,
+            compare_data.log_fetcher,
             'fetch_jobset_create',
             return_value=_PATHWAYS_CREATE,
         ) as fetch_jobset,
     ):
       for refresh in (False, False, True):
-        (loaded,) = compare.load_workloads(
+        (loaded,) = compare_data.load_workloads(
             specs,
             'proj',
             cache_dir=cache_dir,
@@ -914,9 +966,9 @@ class JobSetTest(absltest.TestCase):
 class SummaryTest(absltest.TestCase):
 
   def test_summarize_workload(self):
-    s = compare.summarize_workload(
+    s = compare_data.summarize_workload(
         _recovery_entries(),
-        compare.WorkloadSpec(workload_id='run-a-2x1k-1', label='A'),
+        compare_data.WorkloadSpec(workload_id='run-a-2x1k-1', label='A'),
     )
     self.assertEqual(s.label, 'A')
     self.assertEqual(s.shape, '2\u00d71k')
@@ -924,12 +976,12 @@ class SummaryTest(absltest.TestCase):
     self.assertAlmostEqual(s.mean_mttr_s, 65.0)
     self.assertAlmostEqual(s.mean_time_to_recover_s, 45.0)
     self.assertAlmostEqual(s.mean_lost_progress_s, 20.0)
-    for group in compare.PHASE_GROUPS:
+    for group in compare_data.PHASE_GROUPS:
       self.assertAlmostEqual(
           s.group_mean_s(group), _EXPECTED_GROUP_MEANS[group.key]
       )
     self.assertAlmostEqual(
-        sum(s.group_share_pct(g) for g in compare.PHASE_GROUPS), 100.0
+        sum(s.group_share_pct(g) for g in compare_data.PHASE_GROUPS), 100.0
     )
     self.assertIsNotNone(s.goodput_pct)
     self.assertBetween(s.goodput_pct, 0.0, 100.0)
@@ -939,29 +991,31 @@ class SummaryTest(absltest.TestCase):
     # Without job_end_time, calculate_goodput_metrics appends one to its input.
     entries = _recovery_entries()[:-1]
     expected = copy.deepcopy(entries)
-    compare.summarize_workload(entries, compare.WorkloadSpec(workload_id='wl'))
+    compare_data.summarize_workload(
+        entries, compare_data.WorkloadSpec(workload_id='wl')
+    )
     self.assertEqual(entries, expected)
 
   def test_summarize_workload_without_incidents(self):
-    s = compare.summarize_workload(
-        list(_SINGLE_RUN), compare.WorkloadSpec(workload_id='wl')
+    s = compare_data.summarize_workload(
+        list(_SINGLE_RUN), compare_data.WorkloadSpec(workload_id='wl')
     )
     self.assertEqual(s.label, 'wl')
     self.assertEqual(s.shape, '')
     self.assertEqual(s.num_incidents, 0)
     self.assertAlmostEqual(s.goodput_pct, 75.0)
     self.assertEqual(s.mean_time_to_recover_s, 0.0)
-    for group in compare.PHASE_GROUPS:
+    for group in compare_data.PHASE_GROUPS:
       self.assertEqual(s.group_share_pct(group), 0.0)
 
   def test_goodput_unavailable(self):
     with mock.patch.object(
-        compare.metrics,
+        compare_data.metrics,
         'calculate_goodput_metrics',
         side_effect=TypeError('unexpected keyword argument'),
     ):
-      s = compare.summarize_workload(
-          list(_SINGLE_RUN), compare.WorkloadSpec(workload_id='wl')
+      s = compare_data.summarize_workload(
+          list(_SINGLE_RUN), compare_data.WorkloadSpec(workload_id='wl')
       )
     self.assertIsNone(s.goodput_pct)
     self.assertIn('n/a', compare.format_text_table([s]))
@@ -969,52 +1023,54 @@ class SummaryTest(absltest.TestCase):
   def test_summarize_workload_without_steps(self):
     # cloud_goodput would report 0% over the span of the checkpoint saves.
     with mock.patch.object(
-        compare.metrics, 'calculate_goodput_metrics'
+        compare_data.metrics, 'calculate_goodput_metrics'
     ) as calculate:
-      s = compare.summarize_workload(
+      s = compare_data.summarize_workload(
           list(_CHECKPOINT_ONLY),
-          compare.WorkloadSpec(workload_id='wl', note='McJAX run'),
+          compare_data.WorkloadSpec(workload_id='wl', note='McJAX run'),
       )
     calculate.assert_not_called()
     self.assertIsNone(s.goodput_pct)
     self.assertEqual(s.total_job_time_s, 0.0)
     self.assertEqual(s.num_incidents, 0)
-    self.assertEqual(s.note, f'McJAX run. {compare._NO_STEPS_NOTE}')
-    s = compare.summarize_workload(
-        list(_CHECKPOINT_ONLY), compare.WorkloadSpec(workload_id='wl')
+    self.assertEqual(s.note, f'McJAX run. {compare_data._NO_STEPS_NOTE}')
+    s = compare_data.summarize_workload(
+        list(_CHECKPOINT_ONLY), compare_data.WorkloadSpec(workload_id='wl')
     )
-    self.assertEqual(s.note, compare._NO_STEPS_NOTE)
+    self.assertEqual(s.note, compare_data._NO_STEPS_NOTE)
 
   def test_model_scale_and_group_from_jobset(self):
-    jobset = compare.JobSetInfo(
+    jobset = compare_data.JobSetInfo(
         model_name='llama3.1-405b', slices=2, chips_per_slice=1024
     )
     # The JobSet's scale is used instead of the id's, and the config's model
     # instead of model_name. The group is 'model · scale'.
-    s = compare.summarize_workload(
+    s = compare_data.summarize_workload(
         list(_SINGLE_RUN),
-        compare.WorkloadSpec(workload_id='pw-4x1k-1', model='Llama-3.1-405B'),
+        compare_data.WorkloadSpec(
+            workload_id='pw-4x1k-1', model='Llama-3.1-405B'
+        ),
         jobset=jobset,
     )
     self.assertEqual((s.model, s.shape), ('Llama-3.1-405B', '2\u00d71k'))
     self.assertEqual(s.group, 'Llama-3.1-405B \u00b7 2\u00d71k')
     # Without a model in the config, model_name is shown.
-    s = compare.summarize_workload(
+    s = compare_data.summarize_workload(
         list(_SINGLE_RUN),
-        compare.WorkloadSpec(workload_id='mcjax-1'),
+        compare_data.WorkloadSpec(workload_id='mcjax-1'),
         jobset=jobset,
     )
     self.assertEqual(s.group, 'llama3.1-405b \u00b7 2\u00d71k')
     # Without a JobSet, the shape is the config's, else the id's. A group
     # from the config is kept.
-    s = compare.summarize_workload(
+    s = compare_data.summarize_workload(
         list(_SINGLE_RUN),
-        compare.WorkloadSpec(workload_id='pw-4x1k-1', group='G'),
+        compare_data.WorkloadSpec(workload_id='pw-4x1k-1', group='G'),
     )
     self.assertEqual((s.model, s.shape, s.group), ('', '4\u00d71k', 'G'))
-    s = compare.summarize_workload(
+    s = compare_data.summarize_workload(
         list(_SINGLE_RUN),
-        compare.WorkloadSpec(workload_id='pw-4x1k-1', shape='2\u00d764'),
+        compare_data.WorkloadSpec(workload_id='pw-4x1k-1', shape='2\u00d764'),
     )
     self.assertEqual(s.group, '2\u00d764')
 
@@ -1024,32 +1080,33 @@ class RenderTest(absltest.TestCase):
   def setUp(self):
     super().setUp()
     self.summaries = [
-        compare.summarize_workload(
+        compare_data.summarize_workload(
             _recovery_entries(),
-            compare.WorkloadSpec(
+            compare_data.WorkloadSpec(
                 workload_id='restart-4x1k-1',
                 label='Restart',
                 model='Llama-405B',
                 timeline_url='runs/restart-4x1k-1.html',
             ),
         ),
-        compare.summarize_workload(
+        compare_data.summarize_workload(
             _recovery_entries(scale=2.0),
-            compare.WorkloadSpec(
+            compare_data.WorkloadSpec(
                 workload_id='resize-4x1k-2',
                 label='Resize',
                 model='Llama-405B',
                 note='Shorter run.',
             ),
         ),
-        compare.summarize_workload(
-            list(_SINGLE_RUN), compare.WorkloadSpec(workload_id='wl-single')
+        compare_data.summarize_workload(
+            list(_SINGLE_RUN),
+            compare_data.WorkloadSpec(workload_id='wl-single'),
         ),
     ]
 
   def test_scaled_workload_doubles_every_group(self):
     base, scaled, _ = self.summaries
-    for group in compare.PHASE_GROUPS:
+    for group in compare_data.PHASE_GROUPS:
       self.assertAlmostEqual(
           scaled.group_mean_s(group), 2 * base.group_mean_s(group)
       )
@@ -1058,7 +1115,7 @@ class RenderTest(absltest.TestCase):
     # Without a group, a workload is grouped by its model and scale.
     self.assertEqual(self.summaries[0].model, 'Llama-405B')
     self.assertEqual(self.summaries[0].group, _GROUP)
-    groups = compare.group_summaries(self.summaries)
+    groups = compare_data.group_summaries(self.summaries)
     self.assertEqual([g.name for g in groups], [_GROUP, 'Other'])
     self.assertEqual(
         [s.workload_id for s in groups[0].summaries],
@@ -1068,11 +1125,11 @@ class RenderTest(absltest.TestCase):
     # Configured groups come first, in the config order, with descriptions.
     # Names match without case and spaces, and with x for ×; the configured
     # name is shown.
-    groups = compare.group_summaries(
+    groups = compare_data.group_summaries(
         self.summaries,
         [
-            compare.GroupInfo('Empty'),
-            compare.GroupInfo('llama-405b\u00b74x1k', 'TPU7x'),
+            compare_data.GroupInfo('Empty'),
+            compare_data.GroupInfo('llama-405b\u00b74x1k', 'TPU7x'),
         ],
     )
     self.assertEqual(
@@ -1080,76 +1137,341 @@ class RenderTest(absltest.TestCase):
     )
     self.assertEqual(groups[0].description, 'TPU7x')
     # Without any group, all workloads form one unnamed group.
-    (single,) = compare.group_summaries(self.summaries[2:])
+    (single,) = compare_data.group_summaries(self.summaries[2:])
     self.assertEqual(single.name, '')
 
   def test_group_row_text(self):
-    group, _ = compare.group_summaries(
-        self.summaries, [compare.GroupInfo(_GROUP, 'TPU7x')]
+    group, _ = compare_data.group_summaries(
+        self.summaries, [compare_data.GroupInfo(_GROUP, 'TPU7x')]
     )
     # Steps are 10 s apart in the baseline and 20 s apart in the scaled run.
     # The group name already has the 4×1k scale, so it is not repeated.
     self.assertEqual(
-        compare._group_row_text(group),
+        compare_model.group_row_text(group),
         f'{_GROUP} (TPU7x \u00b7 Step time 10.00\u201320.00s)',
     )
     group = dataclasses.replace(group, name='Llama-405B', description='')
     self.assertEqual(
-        compare._group_row_text(group),
+        compare_model.group_row_text(group),
         'Llama-405B (Scale 4×1k \u00b7 Step time 10.00\u201320.00s)',
     )
 
   def test_scale_range(self):
     def summary(shape):
-      return compare.WorkloadSummary(workload_id='w', label='w', shape=shape)
+      return compare_data.WorkloadSummary(
+          workload_id='w', label='w', shape=shape
+      )
 
     mixed = [summary('4×1k'), summary('2×1k'), summary('')]
-    self.assertEqual(compare._scale_range(mixed), '2×1k\u20134×1k')
-    self.assertEqual(compare._scale_range([summary('4×1k')] * 2), '4×1k')
-    self.assertEqual(compare._scale_range([summary('')]), '')
+    self.assertEqual(compare_model.scale_range(mixed), '2×1k\u20134×1k')
+    self.assertEqual(compare_model.scale_range([summary('4×1k')] * 2), '4×1k')
+    self.assertEqual(compare_model.scale_range([summary('')]), '')
     # A group named after its scale range does not repeat it.
-    group = compare.SummaryGroup(
+    group = compare_data.SummaryGroup(
         name='Llama-405B \u00b7 2x1K\u20134×1k', description='', summaries=mixed
     )
-    self.assertEqual(compare._group_row_text(group), group.name)
+    self.assertEqual(compare_model.group_row_text(group), group.name)
 
-  def test_color_classes(self):
-    self.assertEqual(compare._goodput_class(None), '')
-    self.assertEqual(compare._goodput_class(91.0), 'g')
-    self.assertEqual(compare._goodput_class(85.0), 'g')
-    self.assertEqual(compare._goodput_class(61.6), 'y')
-    self.assertEqual(compare._goodput_class(40.0), 'r')
-    # Recovery times vs. the baseline: colored from a 5% change on.
-    self.assertEqual(compare._change_class(95.0, 100.0), 'g')
-    self.assertEqual(compare._change_class(95.5, 100.0), '')
-    self.assertEqual(compare._change_class(104.9, 100.0), '')
-    self.assertEqual(compare._change_class(105.0, 100.0), 'r')
-    self.assertEqual(compare._change_class(0.0, 20.0), 'g')
-    self.assertEqual(compare._change_class(20.0, 0.0), '')
+  def test_tones(self):
+    self.assertEqual(compare_model.goodput_tone(None), '')
+    self.assertEqual(compare_model.goodput_tone(91.0), 'good')
+    self.assertEqual(compare_model.goodput_tone(85.0), 'good')
+    self.assertEqual(compare_model.goodput_tone(61.6), 'warn')
+    self.assertEqual(compare_model.goodput_tone(40.0), 'bad')
+    # Recovery times vs. the baseline: a tone from a 5% change on.
+    self.assertEqual(compare_model.change_tone(95.0, 100.0), 'good')
+    self.assertEqual(compare_model.change_tone(95.5, 100.0), '')
+    self.assertEqual(compare_model.change_tone(104.9, 100.0), '')
+    self.assertEqual(compare_model.change_tone(105.0, 100.0), 'bad')
+    self.assertEqual(compare_model.change_tone(0.0, 20.0), 'good')
+    self.assertEqual(compare_model.change_tone(20.0, 0.0), '')
     restart, resize, single = self.summaries
-    self.assertEqual(compare._mttr_class(restart, restart), '')
-    self.assertEqual(compare._mttr_class(resize, restart), 'r')
-    self.assertEqual(compare._mttr_class(restart, resize), 'g')
-    self.assertEqual(compare._mttr_class(single, restart), '')
-    self.assertEqual(compare._mttr_class(restart, None), '')
+    self.assertEqual(compare_model.mttr_tone(restart, restart), '')
+    self.assertEqual(compare_model.mttr_tone(resize, restart), 'bad')
+    self.assertEqual(compare_model.mttr_tone(restart, resize), 'good')
+    self.assertEqual(compare_model.mttr_tone(single, restart), '')
+    self.assertEqual(compare_model.mttr_tone(restart, None), '')
 
-  def test_delta_html(self):
-    faster = compare._delta_html(65.0, 130.0)
-    self.assertIn('-50% vs.\u00a0baseline', faster)
-    self.assertIn(compare._GREEN, faster)
-    slower = compare._delta_html(130.0, 65.0)
-    self.assertIn('+100% vs.\u00a0baseline', slower)
-    self.assertIn(compare._RED, slower)
-    # Truncated toward 0, so the shown change matches the color.
-    self.assertIn('-4% vs.\u00a0baseline', compare._delta_html(95.5, 100.0))
-    self.assertIn(compare._GRAY, compare._delta_html(95.5, 100.0))
-    self.assertEqual(compare._delta_html(20.0, 0.0), '')
+  def test_delta(self):
+    delta = compare_model.Delta
+    self.assertEqual(compare_model.delta(65.0, 130.0), delta('-50%', 'good'))
+    self.assertEqual(compare_model.delta(130.0, 65.0), delta('+100%', 'bad'))
+    # Truncated toward 0, so the shown change matches the tone.
+    self.assertEqual(compare_model.delta(95.5, 100.0), delta('-4%', ''))
+    self.assertEqual(compare_model.delta(100.0, 100.0), delta('0%', ''))
+    self.assertIsNone(compare_model.delta(20.0, 0.0))
     # Goodput changes are in percentage points; higher is better.
-    goodput = compare._delta_html(93.12, 89.66, points=True)
-    self.assertIn('+3.46\u00a0pp vs.\u00a0baseline', goodput)
-    self.assertIn(compare._GREEN, goodput)
+    self.assertEqual(
+        compare_model.delta(93.12, 89.66, points=True),
+        delta('+3.46 pp', 'good'),
+    )
+    self.assertEqual(
+        compare_model.delta(89.66, 93.12, points=True),
+        delta('-3.46 pp', 'bad'),
+    )
+    self.assertEqual(
+        compare_model.delta(50.0, 50.001, points=True),
+        delta('+0.00 pp', ''),
+    )
+
+  def test_delta_div(self):
+    def delta_div(value, base, points=False):
+      return compare._delta_div(compare_model.delta(value, base, points))
+
+    self.assertEqual(
+        delta_div(65.0, 130.0),
+        f'<div class="sub delta" style="color:{compare._GREEN}">-50%'
+        ' vs.\u00a0baseline</div>',
+    )
+    self.assertIn(compare._RED, delta_div(130.0, 65.0))
+    self.assertIn(compare._GRAY, delta_div(95.5, 100.0))
+    self.assertEqual(delta_div(20.0, 0.0), '')
+    # Non-breaking spaces keep '+3.46 pp' and 'vs. baseline' together.
+    self.assertEqual(
+        delta_div(93.12, 89.66, points=True),
+        f'<div class="sub delta" style="color:{compare._GREEN}">'
+        '+3.46\u00a0pp vs.\u00a0baseline</div>',
+    )
+
+  def test_phase_share_keeps_only_the_percent_with_its_group(self):
+    share = compare_model.PhaseShare(
+        segments=(), parts=('18% Wait', '7% Data Load')
+    )
+    self.assertEqual(
+        compare._phase_share_html(share),
+        '<div class="mini-bar"></div><div class="mini-sub">'
+        '18%\u00a0Wait \u00b7 7%\u00a0Data Load</div>',
+    )
+
+  def test_mttr_ratio_phase_share_and_bottleneck(self):
+    restart, resize, single = self.summaries
+    self.assertEqual(
+        compare_model.mttr_ratio(resize, restart),
+        compare_model.MttrRatio('2.0\u00d7 slower MTTR', 'bad'),
+    )
+    self.assertIsNone(compare_model.mttr_ratio(single, restart))
+    self.assertIsNone(compare_model.mttr_ratio(restart, None))
+    share = compare_model.phase_share(restart)
+    self.assertEqual(
+        [seg.group for seg in share.segments],
+        [g.key for g in compare_data.PHASE_GROUPS],
+    )
+    self.assertAlmostEqual(sum(seg.width_pct for seg in share.segments), 100.0)
+    self.assertEqual(
+        share.parts,
+        ('18% Wait', '22% Init', '9% Ckpt', '20% XLA', '31% Lost'),
+    )
+    # Each part does not wrap; the HTML picks the phase group colors.
+    share_html = compare._phase_share_html(share)
     self.assertIn(
-        '+0.00\u00a0pp', compare._delta_html(50.0, 50.001, points=True)
+        '<div class="mini-sub">18%\u00a0Wait \u00b7 22%\u00a0Init \u00b7'
+        ' 9%\u00a0Ckpt \u00b7 20%\u00a0XLA \u00b7 31%\u00a0Lost</div>',
+        share_html,
+    )
+    for g in compare_data.PHASE_GROUPS:
+      self.assertIn(f'background:{g.color}"', share_html)
+    self.assertIsNone(compare_model.phase_share(single))
+    self.assertEqual(
+        compare_model.bottleneck(resize, restart),
+        compare_model.Bottleneck(
+            text='Lost Progress 40.0s (30.8%) + Init 28.0s (21.5%)',
+            ratio=compare_model.MttrRatio('2.0\u00d7 slower MTTR', 'bad'),
+        ),
+    )
+    self.assertEqual(
+        compare_model.bottleneck(single, restart),
+        compare_model.Bottleneck(text='\u2014'),
+    )
+
+  def test_summary_table(self):
+    groups = compare_data.group_summaries(
+        self.summaries, [compare_data.GroupInfo(_GROUP, 'TPU7x')]
+    )
+    table = compare_model.summary_table(groups, {'resize-4x1k-2': '*'})
+    self.assertTrue(table.show_model_column)
+    self.assertEqual(table.columns[0], 'Model')
+    self.assertLen(table.columns, 11)
+    self.assertEqual(
+        [g.header for g in table.groups],
+        [
+            f'{_GROUP} (TPU7x \u00b7 Step time 10.00\u201320.00s)',
+            'Other (Step time 10.00s)',
+        ],
+    )
+    self.assertEqual([g.note for g in table.groups], ['', ''])
+    restart, resize = table.groups[0].rows
+    cell = compare_model.Cell
+    # The first workload with incidents is the group's baseline: it is not
+    # colored and has no changes, and Resize (twice its MTTR) is red.
+    self.assertEqual(restart.model, 'Llama-405B')
+    self.assertEqual(restart.mode, cell('Restart', sub='baseline'))
+    self.assertEqual(restart.timeline_url, 'runs/restart-4x1k-1.html')
+    self.assertEqual(
+        restart.scale, cell('4\u00d71k (4,096)', sub='Step time 10.00s')
+    )
+    self.assertEqual(restart.mttr, cell('1.1m (65s)'))
+    self.assertEqual(restart.lost_progress, cell('20.0s / 2.0 steps (30.8%)'))
+    self.assertIsNone(restart.goodput.delta)
+    self.assertEqual(
+        restart.bottleneck,
+        compare_model.Bottleneck(
+            text='Lost Progress 20.0s (30.8%) + Init 14.0s (21.5%)'
+        ),
+    )
+    self.assertEqual(resize.mode, cell('Resize*'))
+    self.assertEqual(
+        resize.mttr,
+        cell(
+            '2.2m (130s)',
+            delta=compare_model.Delta('+100%', 'bad'),
+            tone='bad',
+        ),
+    )
+    self.assertEqual(
+        resize.time_to_recover.delta, compare_model.Delta('+100%', 'bad')
+    )
+    # Goodput has two decimals, like the timeline page, and its change is in
+    # percentage points.
+    self.assertEqual(
+        resize.goodput,
+        cell(
+            '34.78%',
+            delta=compare_model.Delta('+0.00 pp', ''),
+            tone='bad',
+        ),
+    )
+    self.assertEqual(resize.incidents.sub[:9], 'Job time ')
+    (single,) = table.groups[1].rows
+    self.assertEqual(single.model, '\u2014')
+    self.assertEqual(single.mode, cell('wl-single'))
+    self.assertEqual(single.mttr, cell('\u2014'))
+    self.assertIsNone(single.phase_share)
+
+  def test_breakdown_tables(self):
+    restart, _, single = self.summaries
+    table = compare_model.group_table([restart, single], ['', '*'])
+    self.assertEqual(table.first_header, 'Phase group')
+    self.assertEqual(
+        table.columns,
+        (
+            compare_model.WorkloadColumn('Restart', 'restart-4x1k-1'),
+            compare_model.WorkloadColumn('wl-single*', ''),
+        ),
+    )
+    infra = table.rows[0]
+    self.assertEqual(infra.label, 'Slice Wait / Infra Recovery')
+    self.assertEqual(infra.group, compare_data.PHASE_GROUPS[0].key)
+    self.assertEqual(infra.kind, 'phase')
+    self.assertEqual(
+        infra.cells,
+        (
+            compare_model.BreakdownCell('12.0s', '18.5%'),
+            compare_model.BreakdownCell('\u2014'),
+        ),
+    )
+    total = table.rows[-1]
+    self.assertEqual(
+        (total.kind, total.label), ('total', 'Total MTTR (mean per incident)')
+    )
+    self.assertEqual(total.cells[0], compare_model.BreakdownCell('1.1m'))
+    table = compare_model.phase_table([restart], [''])
+    self.assertLen(table.rows, len(metrics.RECOVERY_PHASE_ORDER) + 2)
+    # Every sub-phase is in a phase group.
+    self.assertContainsSubset(
+        {r.group for r in table.rows[:-2]},
+        {g.key for g in compare_data.PHASE_GROUPS},
+    )
+    self.assertEqual(
+        [(r.kind, r.label) for r in table.rows[-2:]],
+        [
+            ('subtotal', 'Time to Recover (phases 1\u20139)'),
+            ('total', 'Total MTTR (phases 1\u201310)'),
+        ],
+    )
+    self.assertEqual(
+        table.rows[-2].cells, (compare_model.BreakdownCell('45.0s', '69.2%'),)
+    )
+    # A sub-phase in no phase group has a gray chip.
+    ungrouped = compare_model.BreakdownTable(
+        first_header='Recovery sub-phase',
+        columns=(),
+        rows=(
+            compare_model.BreakdownRow(
+                'New phase', cells=(), group=compare_model.UNGROUPED
+            ),
+        ),
+    )
+    self.assertIn(
+        '<tr><td><span class="chip" style="background:#cbd5e1"></span>'
+        'New phase</td></tr>',
+        compare._breakdown_table_html(ungrouped),
+    )
+
+  def test_comparison_page(self):
+    page = compare_model.comparison_page(self.summaries)
+    self.assertEqual(page.title, compare_model.DEFAULT_TITLE)
+    self.assertEqual(page.subtitle, compare_model.DEFAULT_SUBTITLE)
+    self.assertEqual(page.num_workloads, 3)
+    self.assertStartsWith(page.table_text, '3 workloads; ')
+    self.assertEqual(page.footnotes, ('* Shorter run.',))
+    self.assertEqual(
+        page.notes, (compare_model.NoteItem('*', 'Resize', 'Shorter run.'),)
+    )
+    self.assertEqual(
+        [c.heading for c in page.charts],
+        [f'{_GROUP} \u00b7 2 workloads', 'Other \u00b7 1 workload'],
+    )
+    self.assertEqual(
+        page.charts[0].png_filename,
+        'goodput_recovery_anatomy_Llama_405B_4_1k',
+    )
+    self.assertEqual(page.charts[0].figure_title, _GROUP)
+    self.assertEqual(
+        page.charts[1].figure_subtitle, compare_model.DEFAULT_SUBTITLE
+    )
+    (single,) = compare_model.comparison_page(
+        self.summaries[2:], title='T', description='D'
+    ).charts
+    self.assertEqual(single.heading, 'All workloads \u00b7 1 workload')
+    self.assertEqual(single.figure_title, 'T')
+    self.assertEqual(single.png_filename, 'goodput_recovery_anatomy_all')
+    with self.assertRaisesRegex(ValueError, 'No workloads'):
+      compare_model.comparison_page([])
+
+  def test_summary_row_mttr_range(self):
+    restart = self.summaries[0]
+    twice = dataclasses.replace(
+        restart,
+        rec_stats=dataclasses.replace(
+            restart.rec_stats, num_incidents=2, min_mttr_s=50.0, max_mttr_s=80.0
+        ),
+    )
+    (group,) = compare_data.group_summaries([twice])
+    row = compare_model.summary_row(twice, group, '')
+    # With more than one incident, the MTTR cell has the min-max range.
+    self.assertEqual(
+        row.mttr, compare_model.Cell('1.1m (65s)', sub='50.0s \u2013 1.3m')
+    )
+    # The only workload of its group is not marked as the baseline.
+    self.assertEqual(row.mode, compare_model.Cell('Restart'))
+
+  def test_note_markers(self):
+    notes = ['n0', '', 'n1', 'n0', 'n2', 'n3', 'n4', 'n5', 'n6']
+    # Workloads with the same note share a marker; after the five markers,
+    # they repeat doubled.
+    self.assertEqual(
+        formatting.note_markers(notes),
+        [
+            '*',
+            '',
+            '\u2020',
+            '*',
+            '\u2021',
+            '\u00a7',
+            '\u00b6',
+            '**',
+            '\u2020\u2020',
+        ],
     )
 
   def test_default_baseline(self):
@@ -1157,24 +1479,28 @@ class RenderTest(absltest.TestCase):
     no_incidents = dataclasses.replace(
         single, model='Llama-405B', group=restart.group
     )
-    groups = compare.group_summaries([no_incidents, restart, resize])
+    groups = compare_data.group_summaries([no_incidents, restart, resize])
     # The first workload with incidents, not the first workload.
     self.assertIs(groups[0].baseline, restart)
     # Without incidents in the group, the first workload is the baseline.
-    (group,) = compare.group_summaries([single])
+    (group,) = compare_data.group_summaries([single])
     self.assertIs(group.baseline, single)
 
   def test_baseline_override(self):
     restart, resize, _ = self.summaries
     resize.baseline_override = True
-    groups = compare.group_summaries(self.summaries)
+    groups = compare_data.group_summaries(self.summaries)
     self.assertIs(groups[0].baseline, resize)
     self.assertIs(groups[1].baseline, self.summaries[2])
-    self.assertIn(
-        '<b class="g">2.0\u00d7 faster MTTR</b>',
-        compare._mttr_ratio_html(restart, resize),
+    self.assertEqual(
+        compare_model.mttr_ratio(restart, resize),
+        compare_model.MttrRatio('2.0\u00d7 faster MTTR', 'good'),
     )
-    self.assertEqual(compare._mttr_ratio_html(resize, resize), '')
+    self.assertIsNone(compare_model.mttr_ratio(resize, resize))
+    self.assertEqual(
+        compare._ratio_html(compare_model.mttr_ratio(restart, resize)),
+        '<b class="g">2.0\u00d7 faster MTTR</b>',
+    )
     page = compare.to_comparison_html(self.summaries, include_plotlyjs=False)
     self.assertIn('Resize*<div class="sub">baseline</div>', page)
     self.assertIn(
@@ -1193,18 +1519,18 @@ class RenderTest(absltest.TestCase):
     with self.assertRaisesRegex(
         ValueError, re.escape(f'"baseline": true in group {_GROUP!r}')
     ):
-      compare.group_summaries(self.summaries)
+      compare_data.group_summaries(self.summaries)
     with self.assertRaisesRegex(ValueError, 'restart-4x1k-1, resize-4x1k-2'):
-      compare.check_baselines(self.summaries)
+      compare_data.check_baselines(self.summaries)
 
   def test_baseline_note(self):
     restart, resize, single = self.summaries
     # The default baselines have every value that the others have.
-    for group in compare.group_summaries(self.summaries):
-      self.assertEqual(compare._baseline_note(group), '')
+    for group in compare_data.group_summaries(self.summaries):
+      self.assertEqual(compare_model.baseline_note(group), '')
 
     def group_with_baseline(baseline):
-      (group,) = compare.group_summaries([
+      (group,) = compare_data.group_summaries([
           restart,
           dataclasses.replace(
               baseline, group=restart.group, baseline_override=True
@@ -1213,12 +1539,12 @@ class RenderTest(absltest.TestCase):
       return group
 
     self.assertEqual(
-        compare._baseline_note(group_with_baseline(single)),
+        compare_model.baseline_note(group_with_baseline(single)),
         'Recovery times are not compared: the baseline, wl-single, has no'
         ' recovery incidents.',
     )
     self.assertEqual(
-        compare._baseline_note(
+        compare_model.baseline_note(
             group_with_baseline(dataclasses.replace(resize, goodput_pct=None))
         ),
         'Goodput is not compared: the baseline, Resize, has no Goodput.',
@@ -1226,9 +1552,9 @@ class RenderTest(absltest.TestCase):
 
   def test_baseline_without_data_stays_baseline(self):
     restart, resize, _ = self.summaries
-    mcjax = compare.summarize_workload(
+    mcjax = compare_data.summarize_workload(
         list(_CHECKPOINT_ONLY),
-        compare.WorkloadSpec(
+        compare_data.WorkloadSpec(
             workload_id='mcjax-4x1k-1',
             label='McJAX',
             model='Llama-405B',
@@ -1236,7 +1562,7 @@ class RenderTest(absltest.TestCase):
         ),
     )
     summaries = [restart, resize, mcjax]
-    (group,) = compare.group_summaries(summaries)
+    (group,) = compare_data.group_summaries(summaries)
     self.assertIs(group.baseline, mcjax)
     page = compare.to_comparison_html(summaries, include_plotlyjs=False)
     self.assertIn(
@@ -1246,21 +1572,21 @@ class RenderTest(absltest.TestCase):
     )
     self.assertIn('McJAX\u2020<div class="sub">baseline</div>', page)
     self.assertIn('<td class="mono">n/a</td>', page)
-    self.assertIn(f'\u2020 {compare._NO_STEPS_NOTE}', page)
+    self.assertIn(f'\u2020 {compare_data._NO_STEPS_NOTE}', page)
     # Nothing is compared with the baseline: no changes and no speed-ups.
     self.assertNotIn('vs.\u00a0baseline', page)
     self.assertNotIn('\u00d7 faster MTTR', page)
     self.assertNotIn('\u00d7 slower MTTR', page)
 
   def test_comparison_figure(self):
-    fig = compare.build_comparison_figure(
+    fig = compare_figures.build_comparison_figure(
         self.summaries, title='Recovery anatomy', subtitle='Mean per incident'
     )
     bars = [t for t in fig.data if t.type == 'bar']
-    self.assertLen(bars, 2 * len(compare.PHASE_GROUPS))
+    self.assertLen(bars, 2 * len(compare_data.PHASE_GROUPS))
     self.assertEqual(
         [t.name for t in bars if t.showlegend is not False],
-        [g.label for g in compare.PHASE_GROUPS],
+        [g.label for g in compare_data.PHASE_GROUPS],
     )
     panel_a = [t for t in bars if t.xaxis == 'x']
     panel_b = [t for t in bars if t.xaxis == 'x2']
@@ -1308,7 +1634,7 @@ class RenderTest(absltest.TestCase):
     self.assertEqual(list(lost.text), ['<b>0.3m</b>', '<b>0.7m</b>', ''])
 
   def test_figure_uses_seconds_for_short_recoveries(self):
-    fig = compare.build_comparison_figure(self.summaries[:1])
+    fig = compare_figures.build_comparison_figure(self.summaries[:1])
     texts = [a.text for a in fig.layout.annotations]
     self.assertIn('<b>65.0s</b>', texts)
     self.assertTrue(any('(seconds, linear scale)' in t for t in texts))
@@ -1320,7 +1646,7 @@ class RenderTest(absltest.TestCase):
         self.summaries,
         title='Recovery <anatomy> & more',
         description='Three <modes>.',
-        groups=[compare.GroupInfo(_GROUP, 'TPU7x')],
+        groups=[compare_data.GroupInfo(_GROUP, 'TPU7x')],
         include_plotlyjs=False,
     )
     self.assertStartsWith(page, '<!DOCTYPE html>')
@@ -1341,7 +1667,7 @@ class RenderTest(absltest.TestCase):
     )
     for label in metrics.RECOVERY_PHASE_LABELS.values():
       self.assertIn(html.escape(label, quote=False), page)
-    for group in compare.PHASE_GROUPS:
+    for group in compare_data.PHASE_GROUPS:
       self.assertIn(html.escape(group.label, quote=False), page)
     # Phase 10 is Lost Progress, as on the timeline page and in the CSV.
     self.assertIn('<th>Lost Progress (Phase 10)</th>', page)
@@ -1367,11 +1693,12 @@ class RenderTest(absltest.TestCase):
     self.assertIn(
         '4×1k (4,096)<div class="sub">Step time 10.00s</div>', page
     )
-    self.assertIn('class="mini-bar"', page)
-    self.assertIn('20.0s / 2.0 steps (30.8%)', page)
-    self.assertIn('Lost Progress 20.0s (30.8%)', page)
-    # The first workload with incidents is the group's baseline: it is not
-    # colored, and Resize (twice its MTTR) is red.
+    self.assertIn(
+        '<div class="mini-bar"><div class="mini-seg" style="width:18.5%;'
+        'background:#4285f4"></div>',
+        page,
+    )
+    # The table cells are formatted from compare_model (see test_summary_table).
     self.assertIn('Restart<div class="sub">baseline</div>', page)
     self.assertIn('<td class="mono">1.1m (65s)</td>', page)
     self.assertIn(
@@ -1379,12 +1706,22 @@ class RenderTest(absltest.TestCase):
         f' style="color:{compare._RED}">+100% vs.\u00a0baseline</div></td>',
         page,
     )
-    self.assertIn('<b class="r">2.0\u00d7 slower MTTR</b>', page)
-    # Goodput has two decimals, like the timeline page.
-    self.assertRegex(page, r'<td class="mono \w">\d+\.\d\d%')
-    self.assertIn('pp vs.\u00a0baseline', page)
-    self.assertIn('<div class="sub">Job time ', page)
-    self.assertIn('No recovery incidents', page)
+    # The baseline's bottleneck has no MTTR ratio.
+    self.assertIn(
+        '<td>Lost Progress 20.0s (30.8%) + Init 14.0s (21.5%)</td></tr>', page
+    )
+    self.assertIn(
+        'Lost Progress 40.0s (30.8%) + Init 28.0s (21.5%) \u00b7'
+        ' <b class="r">2.0\u00d7 slower MTTR</b>',
+        page,
+    )
+    self.assertIn(
+        '<td class="mono r">34.78%<div class="sub delta"'
+        f' style="color:{compare._GRAY}">+0.00\u00a0pp vs.\u00a0baseline</div>'
+        '</td>',
+        page,
+    )
+    self.assertIn('<span class="mini-sub">No recovery incidents</span>', page)
     self.assertIn('Resize*', page)
     self.assertIn('* Shorter run.', page)
     # One Recovery anatomy chart per group, each with collapsed tables.
@@ -1393,8 +1730,17 @@ class RenderTest(absltest.TestCase):
     self.assertIn('Other \u00b7 1 workload<', page)
     self.assertEqual(page.count('<details class="breakdown">'), 2)
     self.assertNotIn('<details class="breakdown" open', page)
-    self.assertIn('Time to Recover (phases 1\u20139)', page)
-    self.assertIn('Total MTTR (phases 1\u201310)', page)
+    self.assertIn(
+        '<tr class="subtotal"><td>Time to Recover (phases 1\u20139)</td>'
+        '<td class="num"><b>45.0s</b><div class="sub">69.2%</div></td>',
+        page,
+    )
+    self.assertIn(
+        '<tr class="total"><td>Total MTTR (phases 1\u201310)</td>'
+        '<td class="num">1.1m</td>',
+        page,
+    )
+    self.assertIn('<th class="num">Resize*<div class="sub">resize-4x1k-2', page)
 
   def test_comparison_html_without_groups(self):
     ungrouped = [
@@ -1406,6 +1752,43 @@ class RenderTest(absltest.TestCase):
     self.assertEqual(page.count('class="plot-card"'), 1)
     self.assertIn('All workloads \u00b7 3 workloads', page)
     self.assertIn('<title>Goodput Cross-Run Comparison</title>', page)
+
+  def test_comparison_html_escapes_workload_texts(self):
+    s = dataclasses.replace(
+        self.summaries[0],
+        label='<b>Restart</b>',
+        note='Note <i>&</i>',
+        model='Llama<405B>',
+        group='G<1> & 2',
+        timeline_url='runs/a.html?x=1&y="2"',
+    )
+    page = compare.to_comparison_html([s], include_plotlyjs=False)
+    self.assertIn('<td class="model"><b>Llama&lt;405B&gt;</b></td>', page)
+    self.assertIn('<td>&lt;b&gt;Restart&lt;/b&gt;*</td>', page)
+    self.assertIn(
+        '<tr class="group-row"><td colspan="11">G&lt;1&gt; &amp; 2 (', page
+    )
+    self.assertIn('<span>G&lt;1&gt; &amp; 2 \u00b7 1 workload</span>', page)
+    self.assertIn(
+        '<a href="runs/a.html?x=1&amp;y=&quot;2&quot;" target="_blank">'
+        'restart-4x1k-1</a>',
+        page,
+    )
+    self.assertIn('<div>* Note &lt;i&gt;&amp;&lt;/i&gt;</div>', page)
+    self.assertIn(
+        '<li><b>*</b> &lt;b&gt;Restart&lt;/b&gt;: Note &lt;i&gt;&amp;&lt;/i&gt;'
+        '</li>',
+        page,
+    )
+    self.assertIn(
+        '<th class="num">&lt;b&gt;Restart&lt;/b&gt;*<div class="sub">'
+        'restart-4x1k-1</div></th>',
+        page,
+    )
+    table = page[page.index('<table class="summary">') :]
+    table = table[: table.index('</table>')]
+    for raw in ('<b>Restart</b>', '<i>&</i>', 'Llama<405B>', 'G<1>', '"2"'):
+      self.assertNotIn(raw, table)
 
   def test_long_workload_id_can_wrap(self):
     s = dataclasses.replace(self.summaries[2], workload_id='long_snake_case_id')
@@ -1433,7 +1816,7 @@ class RenderTest(absltest.TestCase):
     self.assertAlmostEqual(
         sum(
             float(rows[0][f'group_{g.key}_mean_s'])
-            for g in compare.PHASE_GROUPS
+            for g in compare_data.PHASE_GROUPS
         ),
         65.0,
         places=2,

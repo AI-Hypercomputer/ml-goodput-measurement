@@ -1,0 +1,48 @@
+{#- The sections of the goodput timeline page (renderer.to_html_div, and the
+body of timeline.html.j2): the navigation, the Warnings box, the metrics
+summary (rendered beforehand by timeline_summary.html.j2), the Workload
+Overview and one section per run. The classes are styled by
+static/timeline.css; the plotly divs are markupsafe.Markup built by renderer. -#}
+{% import "macros.html.j2" as macros %}
+{{ macros.nav(nav_links) }}
+{% if warnings %}
+<div id="warnings" class="warnings-box" role="alert">
+  <div class="warnings-title">&#x26a0; {{ warnings|length|plural('warning') }}: some metrics are unavailable (N/A)</div>
+  <ul>
+  {% for w in warnings %}
+    <li><b>{{ w.label }}</b>: <code>{{ w.error }}</code></li>
+  {% endfor %}
+  </ul>
+</div>
+{% endif %}
+{% if summary_html %}
+{{ summary_html }}
+{% endif %}
+<section id="overview" class="card tl-section">
+  <div class="tl-section-header">
+    <h2>Workload Overview</h2>
+    <span class="run-meta-badge">
+      {%- for badge in overview_badges %}{% if not loop.first %} &bull; {% endif %}{{ badge }}{% endfor -%}
+    </span>
+  </div>
+{{ overview_div }}
+</section>
+{% for run in runs %}
+<section id="run-{{ run.run_idx }}" class="card tl-section">
+  <div class="tl-section-header">
+    <h2>{{ run.title }}</h2>
+    <div class="tl-section-tools">
+      {% if run.span %}
+      <span class="run-meta-badge">{{ run.span.start }} &rarr; {{ run.span.end }} ({{ run.span.duration }})
+        {%- if run.span.steps %} &bull; Steps {{ run.span.steps }}{% endif %}</span>
+      {% endif %}
+      <a class="back" href="#overview">&uarr; Overview</a>
+    </div>
+  </div>
+  {% if run.breakdown_div %}
+{{ run.breakdown_div }}
+  <div class="chart-divider"></div>
+  {% endif %}
+{{ run.figure_div }}
+</section>
+{% endfor %}

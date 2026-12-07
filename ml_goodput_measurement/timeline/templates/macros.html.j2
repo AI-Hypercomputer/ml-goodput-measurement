@@ -1,0 +1,17 @@
+{#- Macros shared by the timeline and comparison pages. -#}
+
+{#- The sticky "Jump to:" bar. `links` are objects with `href`, `text`, an
+optional `note` (muted text after it) and an optional `css_class`. -#}
+{% macro nav(links) %}
+<nav><span class="label">Jump to:</span>
+{%- for link in links %}<a href="{{ link.href }}"
+  {%- if link.css_class is defined and link.css_class %} class="{{ link.css_class }}"{% endif %}>{{ link.text }}
+  {%- if link.note is defined and link.note %} <span class="note">({{ link.note }})</span>{% endif %}</a>
+{%- endfor %}</nav>
+{% endmacro %}
+
+{#- A numbered section heading with an optional paragraph. -#}
+{% macro section_heading(section_id, title, text='') %}
+<div class="section" id="{{ section_id }}"><h2>{{ title }}</h2>
+{%- if text %}<p>{{ text }}</p>{% endif %}</div>
+{% endmacro %}

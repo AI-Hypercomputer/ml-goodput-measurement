@@ -1,0 +1,107 @@
+{% extends "base.html.j2" %}
+{#- The cross-run comparison page; see compare.to_comparison_html.
+
+Context: page (compare_model.ComparisonPage), charts (pairs of a
+compare_model.ChartCard and its plotly chart as Markup), tool, generated,
+the thresholds of the definitions (goodput_green, goodput_yellow,
+change_pct), phase_groups and phase_labels, and the styling of
+compare_macros.html.j2 (tone_classes, row_classes, phase_colors). -#}
+{% import "macros.html.j2" as macros %}
+{% import "compare_macros.html.j2" as cmp with context %}
+
+{% block title %}{{ page.title }}{% endblock %}
+{% block subtitle %}{{ page.subtitle }}{% endblock %}
+{% block meta %}
+Tool: <b>{{ tool }}</b><br>{{ page.num_workloads }} workloads · generated {{ generated }}
+{%- endblock %}
+{% block page_css %}{{ static('compare.css') }}{% endblock %}
+
+{% block body %}
+{{ macros.nav([
+    {'href': '#table', 'text': 'Comparison table'},
+    {'href': '#chart', 'text': 'Recovery anatomy'},
+    {'href': '#notes', 'text': 'Definitions'},
+]) }}
+{{ macros.section_heading('table', '1. Cross-Run Comparison Table', page.table_text) }}
+<div class="legend-bar">
+{% for g in phase_groups %}
+<span class="leg-item"><span class="leg-dot" style="background:{{ phase_colors[g.key] }}"></span>{{ g.label }}</span>
+{% endfor %}
+</div>
+{{ cmp.summary_table(page.table) }}
+{% if page.footnotes %}
+<div class="footnotes">
+{% for note in page.footnotes %}
+<div>{{ note }}</div>
+{% endfor %}
+</div>
+{% endif %}
+{{ macros.section_heading('chart', '2. Recovery Anatomy',
+    'Mean recovery time per incident, stacked by phase group (A), and each'
+    ~ ' group’s share of MTTR (B). Hover a bar segment for the sub-phase'
+    ~ ' breakdown, or open the breakdown tables under a chart.') }}
+<div class="plots-grid">
+{% for card, chart in charts %}
+{{ cmp.chart_card(card, chart) }}
+{% endfor %}
+</div>
+{{ macros.section_heading('notes', '3. Notes & Definitions') }}
+<div class="notes">
+{% if page.notes %}
+<h3>Notes</h3>
+<ul>
+{% for item in page.notes %}
+<li><b>{{ item.marker }}</b> {{ item.labels }}: {{ item.note }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+<h3>Definitions</h3>
+<ul>
+<li><b>MTTR</b> (per incident, incl. redo) = Time to Recover + Lost Progress
+  (phases 1–10). Values are means over the incidents of each workload; a
+  workload needs at least two runs to have an incident.</li>
+<li><b>Time to Recover</b> = downtime from the end of the last step before the
+  interruption to the first step after it, plus JIT compile overhead (phases
+  1–9).</li>
+<li><b>Lost Progress</b> = time spent re-running steps that were already done
+  before the interruption (rollback), excluding JIT compile (phase 10). The
+  <b>Wasted Progress</b> of the timeline page is Lost Progress plus the JIT
+  compile overhead of the re-run.</li>
+<li><b>MTBI</b> = mean length of a run’s stepping window.</li>
+<li><b>Goodput</b> = preserved productive time / total job time, from the
+  ml-goodput-measurement library. Cells are green from
+  {{ '%.0f'|format(goodput_green) }}%, yellow from
+  {{ '%.0f'|format(goodput_yellow) }}% and red below. Goodput is n/a when the
+  goodput log has no training step events.</li>
+<li><b>Groups</b>: workloads with the same model and scale form a group, e.g.
+  Llama-3.1-405B · 2×1k. The model is the config’s "model", else the
+  JobSet’s; the scale is the JobSet’s slices × chips per slice, else the
+  config’s "shape", else the shape in the workload id. A "group" in the
+  config overrides model and scale. Each group has a <b>baseline</b>: the
+  workload with "baseline": true, else the first workload with recovery
+  incidents. A baseline without Goodput or recovery incidents stays the
+  baseline; a note at the top of its group says what is not compared
+  then.</li>
+<li><b>vs. baseline</b> lines compare with the group’s baseline: Goodput in
+  percentage points, recovery times in percent. A recovery time at least
+  {{ change_pct }}% lower than the baseline’s is green and one at least
+  {{ change_pct }}% higher is red. The <b>Mean MTTR</b> cell colors and the
+  <b>N× faster/slower MTTR</b> text follow the same rule; the baseline itself
+  is not colored.</li>
+<li><b>Primary Bottleneck</b> lists the two largest phase groups.</li>
+<li><b>Step time</b> is the steady-state step time (lower median of
+  consecutive step deltas; for elastic workloads, of the steps with all slices
+  active); a group row shows the range of its workloads.</li>
+<li><b>Sub-phases</b>: hover a bar segment in the Recovery anatomy chart for
+  the mean, share of MTTR and min/max of each of the 10 recovery sub-phases in
+  that group, or open the breakdown tables under the chart.</li>
+</ul>
+<h3>Phase groups</h3>
+<ul class="groups">
+{% for g in phase_groups %}
+<li><span class="chip" style="background:{{ phase_colors[g.key] }}"></span><b>{{ g.label }}</b>:
+  {% for phase in g.phases %}{{ phase_labels[phase] }}{% if not loop.last %}, {% endif %}{% endfor %}</li>
+{% endfor %}
+</ul>
+</div>
+{% endblock %}

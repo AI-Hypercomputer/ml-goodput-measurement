@@ -10,6 +10,7 @@ import math
 import multiprocessing
 from multiprocessing import synchronize
 import os
+import signal
 import threading
 import time
 from typing import Any
@@ -39,9 +40,83 @@ _TENSORBOARD_BADPUT_LABEL = 'badput'
 _TENSORBOARD_STEP_DEVIATION_LABEL = 'step_deviation'
 _STEP_DEVIATION_CACHE_SUBDIR = 'step_deviation'
 _PROCESS_TERMINATION_TIMEOUT_SECONDS = 10
+_FORCE_KILL_JOIN_TIMEOUT_SECONDS = 5
 _JOB_END_POLL_INTERVAL_SECONDS = 1.0
+_PARENT_WATCHDOG_POLL_SECONDS = 2.0
+_PARENT_DIED_EXIT_CODE = 70  # EX_SOFTWARE
 
 logger = logging.getLogger(__name__)
+
+
+def _arm_parent_death_guard() -> None:
+  """Ensures a Goodput worker exits promptly if its parent dies abruptly.
+
+  Safe no-op when invoked in-process (e.g. unit tests calling a worker directly
+  without spawning a multiprocessing child).
+  """
+  parent = multiprocessing.parent_process()
+  if parent is None:
+    return
+
+  # Reset any inherited SIGTERM handler (e.g. a trainer preemption handler) so
+  # Process.terminate() or interpreter exit cleanup terminates the worker
+  # directly instead of invoking parent shutdown logic in a forked child.
+  try:
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    if hasattr(signal, 'pthread_sigmask'):
+      signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+  except (OSError, ValueError):
+    pass
+
+  parent_pid = parent.pid
+  # Only enable os.getppid() fallback when the OS parent is the logical parent
+  # (true under fork and spawn; false under forkserver, where os.getppid() is
+  # the forkserver daemon).
+  check_ppid = os.getppid() == parent_pid
+
+  def _watch_parent() -> None:
+    try:
+      while parent.is_alive():
+        if check_ppid and os.getppid() != parent_pid:
+          break
+        parent.join(timeout=_PARENT_WATCHDOG_POLL_SECONDS)
+    except (OSError, ValueError):
+      pass
+    try:
+      os.write(
+          2,
+          (
+              f'[PID: {os.getpid()}] Parent process exited; '
+              'terminating Goodput worker.\n'
+          ).encode(),
+      )
+    except OSError:
+      pass
+    os._exit(_PARENT_DIED_EXIT_CODE)
+
+  threading.Thread(
+      target=_watch_parent, name='goodput-parent-watchdog', daemon=True
+  ).start()
+
+
+def _terminate_process(proc: multiprocessing.Process, label: str) -> None:
+  """Forcefully stops a worker with bounded join and SIGKILL fallback."""
+  pid = proc.pid
+  logger.warning(
+      '%s process (PID: %s) did not exit gracefully. Terminating forcefully.',
+      label,
+      pid,
+  )
+  proc.terminate()
+  proc.join(timeout=_FORCE_KILL_JOIN_TIMEOUT_SECONDS)
+  if proc.is_alive():
+    logger.warning(
+        '%s process (PID: %s) ignored SIGTERM; sending SIGKILL.',
+        label,
+        pid,
+    )
+    proc.kill()
+    proc.join(timeout=_FORCE_KILL_JOIN_TIMEOUT_SECONDS)
 
 
 def _query_and_upload_goodput_once(
@@ -156,6 +231,7 @@ def _goodput_worker(
     final_flush_event: synchronize.Event,
 ):
   """Worker process for querying and uploading cumulative goodput."""
+  _arm_parent_death_guard()
   pid = os.getpid()
   logger.info(
       '[PID: %s] Goodput worker process started for job: %s',
@@ -263,6 +339,7 @@ def _step_deviation_worker(
     final_flush_event: synchronize.Event,
 ):
   """Worker process for querying and uploading step deviation."""
+  _arm_parent_death_guard()
   pid = os.getpid()
   logger.info(
       '[PID: %s] Step deviation worker process started for job: %s',
@@ -306,6 +383,7 @@ def _rolling_window_worker(
     final_flush_event: synchronize.Event,
 ):
   """Worker process for querying and uploading rolling window goodput."""
+  _arm_parent_death_guard()
   pid = os.getpid()
   logger.info(
       '[PID: %s] Rolling window worker process started for job: %s',
@@ -1200,13 +1278,7 @@ class GoodputMonitor:
           timeout=self._worker_join_timeout(should_skip)
       )
       if self._goodput_process.is_alive():
-        logger.warning(
-            'Cumulative goodput process (PID: %s) did not exit gracefully.'
-            ' Terminating forcefully.',
-            pid,
-        )
-        self._goodput_process.terminate()
-        self._goodput_process.join()
+        _terminate_process(self._goodput_process, 'Cumulative goodput')
 
       exit_code = self._goodput_process.exitcode
       if exit_code:
@@ -1364,13 +1436,7 @@ class GoodputMonitor:
       )
 
       if self._step_deviation_process.is_alive():
-        logger.warning(
-            'Step deviation process (PID: %s) did not exit gracefully.'
-            ' Terminating forcefully.',
-            pid,
-        )
-        self._step_deviation_process.terminate()
-        self._step_deviation_process.join()
+        _terminate_process(self._step_deviation_process, 'Step deviation')
 
       exit_code = self._step_deviation_process.exitcode
       if exit_code:
@@ -1476,13 +1542,7 @@ class GoodputMonitor:
       )
 
       if self._rolling_window_process.is_alive():
-        logger.warning(
-            'Rolling window process (PID: %s) did not exit gracefully.'
-            ' Terminating forcefully.',
-            pid,
-        )
-        self._rolling_window_process.terminate()
-        self._rolling_window_process.join()
+        _terminate_process(self._rolling_window_process, 'Rolling window')
 
       exit_code = self._rolling_window_process.exitcode
       if exit_code:

@@ -4,9 +4,15 @@ This module tests the GoodputMonitor class and its functionality, specifically
 the uploading of step deviation, goodput and badput data to Tensorboard.
 """
 
+import json
+import multiprocessing
 import os
+import signal
+import subprocess
+import sys
 import threading
 import time
+from typing import Any
 from unittest import mock
 
 from absl.testing import absltest
@@ -310,7 +316,8 @@ class GoodputMonitorTests(absltest.TestCase):
     mock_process_instance.join.assert_any_call(timeout=10.0)
 
     mock_process_instance.terminate.assert_called_once()
-    self.assertEqual(mock_process_instance.join.call_count, 2)
+    mock_process_instance.kill.assert_called_once()
+    self.assertEqual(mock_process_instance.join.call_count, 3)
     # Since the worker process was running, the cold parent-side fallback
     # query should not run.
     mock_final_goodput_upload.assert_not_called()
@@ -1952,5 +1959,216 @@ class GoodputMonitorTests(absltest.TestCase):
     self.assertEqual(goodput_ts.metric.labels['cluster_name'], 'test-cluster')
 
 
+_HELPER_ENV_VAR = '_GOODPUT_GUARD_TEST_HELPER'
+
+
+def _guard_test_worker(ready_event):
+  monitoring._arm_parent_death_guard()
+  ready_event.set()
+  print('worker alive', flush=True)
+  time.sleep(60)
+
+
+def _run_guard_helper_from_env() -> None:
+  """Entrypoint for subprocess-based parent-death guard tests."""
+  payload = json.loads(os.environ[_HELPER_ENV_VAR])
+  mode = payload['mode']
+
+  if mode == 'sigterm':
+    marker = payload['marker']
+
+    def _parent_sigterm(signum, frame):
+      del signum, frame
+      with open(marker, 'a', encoding='utf-8') as f:
+        f.write(f'{os.getpid()}\n')
+      raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, _parent_sigterm)
+    ctx = multiprocessing.get_context('fork')
+    ready = ctx.Event()
+    proc = ctx.Process(target=_guard_test_worker, args=(ready,), daemon=True)
+    proc.start()
+    assert ready.wait(timeout=10), 'worker failed to start'
+    monitoring._terminate_process(proc, 'Test worker')
+    assert not proc.is_alive()
+    assert proc.exitcode == -signal.SIGTERM, f'got {proc.exitcode}'
+    sys.exit(0)
+
+  ctx = multiprocessing.get_context(payload['start_method'])
+  procs = []
+
+  def _start_workers():
+    for _ in range(payload['worker_count']):
+      ev = ctx.Event()
+      p = ctx.Process(target=_guard_test_worker, args=(ev,), daemon=True)
+      p.start()
+      assert ev.wait(timeout=10), 'worker failed to start'
+      procs.append(p)
+
+  if payload['non_main_thread']:
+    t = threading.Thread(target=_start_workers)
+    t.start()
+    t.join(timeout=10)
+    assert not t.is_alive()
+  else:
+    _start_workers()
+    time.sleep(0.3)
+    assert all(p.is_alive() for p in procs), 'worker exited prematurely'
+
+  if payload['crash_mode'] == 'SIGABRT':
+    os.abort()
+  elif payload['crash_mode'] == 'OS_EXIT':
+    os._exit(2)
+  raise ValueError(payload['crash_mode'])
+
+
+class ParentDeathGuardTests(absltest.TestCase):
+  """Tests for L2-lite parent-death guard and bounded process termination."""
+
+  def _run_helper_subprocess(self, payload: dict[str, Any]):
+    """Re-executes this test binary in helper mode with stdout/stderr piped."""
+    env = os.environ.copy()
+    env[_HELPER_ENV_VAR] = json.dumps(payload)
+    cmd = (
+        [sys.executable, os.path.abspath(__file__)]
+        if sys.executable
+        else [os.path.abspath(sys.argv[0])]
+    )
+    return subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        timeout=20,
+        check=False,
+    )
+
+  def test_terminate_process_stops_after_sigterm_when_child_exits(self):
+    proc = MagicMock()
+    proc.pid = 12345
+    proc.is_alive.return_value = False
+
+    monitoring._terminate_process(proc, 'Cumulative goodput')
+
+    proc.terminate.assert_called_once_with()
+    proc.join.assert_called_once_with(
+        timeout=monitoring._FORCE_KILL_JOIN_TIMEOUT_SECONDS
+    )
+    proc.kill.assert_not_called()
+
+  def test_terminate_process_falls_back_to_sigkill(self):
+    proc = MagicMock()
+    proc.pid = 12345
+    proc.is_alive.return_value = True
+
+    monitoring._terminate_process(proc, 'Rolling window')
+
+    proc.terminate.assert_called_once_with()
+    proc.kill.assert_called_once_with()
+    self.assertEqual(
+        proc.join.call_args_list,
+        [
+            mock.call(timeout=monitoring._FORCE_KILL_JOIN_TIMEOUT_SECONDS),
+            mock.call(timeout=monitoring._FORCE_KILL_JOIN_TIMEOUT_SECONDS),
+        ],
+    )
+
+  def test_arm_parent_death_guard_is_noop_in_main_process(self):
+    sentinel_handler = lambda signum, frame: None
+    prev_handler = signal.signal(signal.SIGTERM, sentinel_handler)
+    try:
+      threads_before = {t.name for t in threading.enumerate()}
+      monitoring._arm_parent_death_guard()
+      threads_after = {t.name for t in threading.enumerate()}
+      self.assertIs(signal.getsignal(signal.SIGTERM), sentinel_handler)
+      self.assertNotIn(
+          'goodput-parent-watchdog', threads_after - threads_before
+      )
+    finally:
+      signal.signal(signal.SIGTERM, prev_handler)
+
+  def test_arm_parent_death_guard_skips_ppid_check_under_forkserver(self):
+    """When os.getppid() != parent.pid (forkserver), watchdog relies on join."""
+    fake_parent = MagicMock()
+    fake_parent.pid = os.getppid() + 1000
+    fake_parent.is_alive.side_effect = [True, False]
+    exited = threading.Event()
+    exit_codes = []
+
+    def _fake_exit(code):
+      exit_codes.append(code)
+      exited.set()
+
+    with (
+        patch.object(
+            monitoring.multiprocessing,
+            'parent_process',
+            return_value=fake_parent,
+        ),
+        patch.object(monitoring.signal, 'signal'),
+        patch.object(monitoring.os, 'write'),
+        patch.object(monitoring.os, '_exit', side_effect=_fake_exit),
+    ):
+      monitoring._arm_parent_death_guard()
+      self.assertTrue(exited.wait(timeout=5))
+
+    fake_parent.join.assert_called_once_with(
+        timeout=monitoring._PARENT_WATCHDOG_POLL_SECONDS
+    )
+    self.assertEqual(exit_codes, [monitoring._PARENT_DIED_EXIT_CODE])
+
+  def test_guarded_workers_exit_on_fatal_parent_death_and_release_stdout(self):
+    """Workers exit promptly on parent crash and close the stdout pipe."""
+    cases = [
+        ('fork', 'SIGABRT', 2, False, -signal.SIGABRT),
+        ('fork', 'OS_EXIT', 1, True, 2),
+    ]
+    if sys.executable:
+      cases.extend([
+          ('spawn', 'SIGABRT', 1, False, -signal.SIGABRT),
+          ('forkserver', 'SIGABRT', 1, False, -signal.SIGABRT),
+      ])
+    for method, crash_mode, worker_count, non_main, expected_rc in cases:
+      with self.subTest(
+          start_method=method,
+          crash_mode=crash_mode,
+          worker_count=worker_count,
+          non_main_thread=non_main,
+      ):
+        result = self._run_helper_subprocess({
+            'mode': 'crash',
+            'start_method': method,
+            'crash_mode': crash_mode,
+            'worker_count': worker_count,
+            'non_main_thread': non_main,
+        })
+        self.assertEqual(
+            result.returncode,
+            expected_rc,
+            f'stderr={result.stderr.decode(errors="replace")}',
+        )
+        self.assertIn(
+            b'Parent process exited; terminating Goodput worker.',
+            result.stderr,
+        )
+
+  def test_forked_worker_resets_inherited_sigterm_handler(self):
+    """Process.terminate() does not invoke a parent-installed SIGTERM handler."""
+    marker_path = os.path.join(self.create_tempdir().full_path, 'preempted')
+    result = self._run_helper_subprocess({
+        'mode': 'sigterm',
+        'marker': marker_path,
+    })
+    self.assertEqual(
+        result.returncode,
+        0,
+        f'stderr={result.stderr.decode(errors="replace")}',
+    )
+    self.assertFalse(os.path.exists(marker_path))
+
+
 if __name__ == '__main__':
-  absltest.main()
+  if _HELPER_ENV_VAR in os.environ:
+    _run_guard_helper_from_env()
+  else:
+    absltest.main()

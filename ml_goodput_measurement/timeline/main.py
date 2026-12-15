@@ -23,6 +23,7 @@ from absl import app
 from absl import flags
 from cloud_goodput.ml_goodput_measurement.timeline import builder
 from cloud_goodput.ml_goodput_measurement.timeline import compare
+from cloud_goodput.ml_goodput_measurement.timeline import compare_data
 from cloud_goodput.ml_goodput_measurement.timeline import event_parser
 from cloud_goodput.ml_goodput_measurement.timeline import log_fetcher
 from cloud_goodput.ml_goodput_measurement.timeline import renderer
@@ -112,7 +113,7 @@ def _compare() -> None:
           f'--{name} is not used by compare; set start_time and end_time in'
           ' the --compare_config file, at the top level or per workload.'
       )
-  config = compare.load_config(FLAGS.compare_config)
+  config = compare_data.load_config(FLAGS.compare_config)
 
   specs = config.workloads
   project_id = _project_id()
@@ -130,7 +131,7 @@ def _compare() -> None:
       f'Loading the logs of {len(specs)} workloads, up to'
       f' {FLAGS.compare_parallel_fetches} at a time...'
   )
-  loaded = compare.load_workloads(
+  loaded = compare_data.load_workloads(
       specs,
       project_id or '',
       cache_dir=_cache_dir(),
@@ -140,7 +141,7 @@ def _compare() -> None:
   )
   # Metrics are computed one workload at a time, in the config order.
   summaries = [
-      compare.summarize_workload(w.entries, w.spec, jobset=w.jobset)
+      compare_data.summarize_workload(w.entries, w.spec, jobset=w.jobset)
       for w in loaded
       if not w.error
   ]
@@ -149,7 +150,7 @@ def _compare() -> None:
   if skipped:
     print(f'\nSkipped {len(skipped)} of {len(loaded)} workloads:')
     for w in skipped:
-      print(f'  {compare.display_name(w.spec)}: {w.error}')
+      print(f'  {compare_data.display_name(w.spec)}: {w.error}')
       if w.spec.baseline:
         print('    Its group falls back to the default baseline.')
   if not summaries:
@@ -157,7 +158,7 @@ def _compare() -> None:
     sys.exit(1)
   try:
     # Workloads without a "group" are only grouped now, by model and scale.
-    compare.check_baselines(summaries)
+    compare_data.check_baselines(summaries)
   except ValueError as e:
     print(f'Error in {FLAGS.compare_config}: {e}')
     sys.exit(1)
@@ -249,15 +250,15 @@ def main(argv: list[str]) -> None:
           os.path.basename(FLAGS.entries_path)
       )[0]
       print(f'Reading logs for {workload_id!r} from {FLAGS.entries_path}')
-      entries = compare.read_entries_file(FLAGS.entries_path)
+      entries = compare_data.read_entries_file(FLAGS.entries_path)
     else:
       if not FLAGS.workload_id:
         raise app.UsageError(
             '--workload_id or --entries_path must be specified for export.'
         )
       print(f'Loading logs for {FLAGS.workload_id!r}')
-      entries = compare.load_entries(
-          compare.WorkloadSpec(
+      entries = compare_data.load_entries(
+          compare_data.WorkloadSpec(
               workload_id=FLAGS.workload_id,
               start_time=FLAGS.start_time,
               end_time=FLAGS.end_time,

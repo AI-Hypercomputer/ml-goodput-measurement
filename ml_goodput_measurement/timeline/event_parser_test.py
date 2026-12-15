@@ -12,18 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for event_parser, builder, metrics and renderer."""
+"""Tests for event_parser, builder, metrics, report_builder and renderer."""
 
 from unittest import mock
 
 from absl.testing import absltest
-
 from cloud_goodput.ml_goodput_measurement.timeline import builder
 from cloud_goodput.ml_goodput_measurement.timeline import event_parser
 from cloud_goodput.ml_goodput_measurement.timeline import events
+from cloud_goodput.ml_goodput_measurement.timeline import formatting
 from cloud_goodput.ml_goodput_measurement.timeline import metrics
 from cloud_goodput.ml_goodput_measurement.timeline import renderer
+from cloud_goodput.ml_goodput_measurement.timeline import report_builder
+from cloud_goodput.ml_goodput_measurement.timeline import report_model
 from cloud_goodput.ml_goodput_measurement.timeline import step_times
+from cloud_goodput.ml_goodput_measurement.timeline.figures import timeline as timeline_figures
 
 
 class EventParserTest(absltest.TestCase):
@@ -421,7 +424,20 @@ class MetricsTest(absltest.TestCase):
     with mock.patch.object(
         metrics, 'calculate_goodput_metrics', side_effect=KeyError('directory')
     ):
+      report = report_builder.build_timeline_report(
+          segments, 'test-wl', entries=entries
+      )
       html_div = renderer.to_html_div(segments, 'test-wl', entries=entries)
+    self.assertEqual(
+        report.warnings,
+        (report_model.MetricWarning('Goodput', "KeyError: 'directory'"),),
+    )
+    self.assertIsNone(report.summary.goodput)
+    # The other metrics are still computed.
+    self.assertEqual(report.summary.recovery.num_incidents, 0)
+    self.assertIsNotNone(report.summary.mtbi_s)
+    # The page lists the escaped error, the Goodput card shows N/A and the
+    # other cards keep their values.
     self.assertIn('id="warnings"', html_div)
     self.assertIn('1 warning:', html_div)
     self.assertIn('<b>Goodput</b>: <code', html_div)
@@ -463,6 +479,10 @@ class MetricsTest(absltest.TestCase):
         metrics, 'extract_recovery_incidents', side_effect=KeyError('step')
     ):
       html_div = renderer.to_html_div(segments, 'test-wl', entries=entries)
+    # The warnings and the summary model are checked in
+    # report_builder_test.test_failing_metrics_are_warnings_in_order.
+    # The page lists the escaped errors, every KPI card shows N/A and the page
+    # keeps its other sections.
     self.assertIn('3 warnings:', html_div)
     self.assertIn('\u26a0 Warnings (3)', html_div)
     self.assertIn('<b>Recovery incidents</b>', html_div)
@@ -471,10 +491,38 @@ class MetricsTest(absltest.TestCase):
     self.assertIn('ValueError: zero', html_div)
     self.assertIn('RuntimeError: &lt;no windows&gt;', html_div)
     self.assertNotIn('<no windows>', html_div)
-    # Every KPI card shows N/A and the page keeps its other sections.
     self.assertIn('MTBI: <b>N/A</b>', html_div)
     self.assertIn('the recovery incidents could not be extracted', html_div)
     self.assertIn('Workload Overview', html_div)
+
+  def test_summary_formatting_error_is_a_metrics_summary_warning(self):
+    entries = [
+        {'job_start_time': 100.0},
+        {'step_count': 0, 'step_start_time': 110.0},
+        {'step_count': 1, 'step_start_time': 120.0},
+        {'job_end_time': 140.0},
+    ]
+    segments = builder.build_timeline(event_parser.parse_entries(entries))
+    with mock.patch.object(
+        metrics, 'calculate_goodput_metrics', side_effect=ValueError('zero')
+    ), mock.patch.object(
+        renderer, '_duration_or_na', side_effect=TypeError('bad duration')
+    ):
+      html_div = renderer.to_html_div(segments, 'test-wl', entries=entries)
+    # The summary is left out, its error follows the metric errors in the
+    # Warnings box and the navigation, and the page keeps its other sections.
+    self.assertNotIn('goodput-summary-box', html_div)
+    self.assertIn('2 warnings:', html_div)
+    self.assertIn('\u26a0 Warnings (2)', html_div)
+    self.assertIn('<b>Goodput</b>: <code', html_div)
+    self.assertIn('<b>Metrics summary</b>: <code', html_div)
+    self.assertIn('TypeError: bad duration', html_div)
+    self.assertLess(
+        html_div.index('<b>Goodput</b>'),
+        html_div.index('<b>Metrics summary</b>'),
+    )
+    self.assertIn('Workload Overview', html_div)
+    self.assertIn('id="run-0"', html_div)
 
   def test_summary_without_errors_has_no_warnings(self):
     entries = [
@@ -484,6 +532,14 @@ class MetricsTest(absltest.TestCase):
         {'job_end_time': 140.0},
     ]
     segments = builder.build_timeline(event_parser.parse_entries(entries))
+    report = report_builder.build_timeline_report(
+        segments, 'test-wl', entries=entries
+    )
+    self.assertEmpty(report.warnings)
+    self.assertIsNotNone(report.summary.goodput)
+    self.assertIsNotNone(report.summary.mtbi_s)
+    self.assertIsNotNone(report.summary.mttr_s)
+    self.assertIsNotNone(report.summary.recovery)
     html_div = renderer.to_html_div(segments, 'test-wl', entries=entries)
     self.assertNotIn('id="warnings"', html_div)
     self.assertNotIn('N/A', html_div)
@@ -908,7 +964,7 @@ class MetricsTest(absltest.TestCase):
             label='Checkpoint Save (topmost)',
         ),
     ]
-    fig = renderer.build_figure(segs, 'Test Run')
+    fig = timeline_figures.build_figure(segs, 'Test Run')
 
     # 1. All original drawn traces have hoverinfo='skip'
     original_traces = fig.data[:-1]
@@ -925,9 +981,9 @@ class MetricsTest(absltest.TestCase):
 
     # 3. For each elementary interval, the first emitted hover bar in customdata
     # corresponds to the topmost layer (thinnest bar).
-    dt_140 = renderer._to_dt(140.0)
-    dt_110 = renderer._to_dt(110.0)
-    dt_100 = renderer._to_dt(100.0)
+    dt_140 = formatting.to_dt(140.0)
+    dt_110 = formatting.to_dt(110.0)
+    dt_100 = formatting.to_dt(100.0)
 
     topmost_by_base = {}
     for base, hover in zip(hover_tr.base, hover_tr.customdata):
@@ -983,7 +1039,7 @@ class MetricsTest(absltest.TestCase):
             label='Per-step Data Loading',
         ),
     ]
-    fig = renderer.build_overview_figure(segs, 'test-workload')
+    fig = timeline_figures.build_overview_figure(segs, 'test-workload')
     dl_color = events.EVENT_STYLE_MAP[events.EventType.DATA_LOADING].color
     dl_traces = [
         tr
@@ -1029,7 +1085,7 @@ class MetricsTest(absltest.TestCase):
             label='Data Loading',
         ),
     ]
-    fig = renderer.build_figure(segs, 'Test Run')
+    fig = timeline_figures.build_figure(segs, 'Test Run')
     dl_color = events.EVENT_STYLE_MAP[events.EventType.DATA_LOADING].color
     dl_traces = [
         tr
@@ -1070,7 +1126,7 @@ class MetricsTest(absltest.TestCase):
             label='JIT Compile Overhead',
         ),
     ]
-    fig = renderer.build_figure(segs, 'Test Run')
+    fig = timeline_figures.build_figure(segs, 'Test Run')
     jit_color = events.EVENT_STYLE_MAP[events.EventType.JIT_COMPILE].color
     jit_traces = [
         tr
@@ -1276,7 +1332,7 @@ class MetricsTest(absltest.TestCase):
 
     # Per-run chart: the container is a wide bar, the parts are thin bars
     # with the legend names of the Wasted Progress / Lost Progress pattern.
-    fig = renderer.build_figure(segments, 'Run 1')
+    fig = timeline_figures.build_figure(segments, 'Run 1')
     by_color = {tr.marker.color: tr for tr in fig.data if tr.showlegend}
     self.assertEqual(
         by_color[container_color].name,
@@ -1291,7 +1347,7 @@ class MetricsTest(absltest.TestCase):
 
     # Overview: the parts are overlaid on the Stepping row and, like Lost
     # Progress, their hover does not repeat the container.
-    fig = renderer.build_overview_figure(segments, 'wl', entries=entries)
+    fig = timeline_figures.build_overview_figure(segments, 'wl', entries=entries)
     part_traces = [
         tr
         for tr in fig.data
@@ -1326,7 +1382,7 @@ class MetricsTest(absltest.TestCase):
 
     # The title and the legend keep their offsets in pixels: 12px below the
     # top, and 15px above the plot.
-    layout = renderer.build_figure(segments, 'Run 1').layout
+    layout = timeline_figures.build_figure(segments, 'Run 1').layout
     plot_h = layout.height - layout.margin.t - layout.margin.b
     self.assertAlmostEqual((1 - layout.title.y) * layout.height, 12)
     self.assertEqual(layout.legend.yanchor, 'bottom')
@@ -1338,7 +1394,7 @@ class MetricsTest(absltest.TestCase):
 
     # The overview's title is 14px below the top, and its legend 65px above
     # the plot, over the range selector. It still lists its panels.
-    layout = renderer.build_overview_figure(
+    layout = timeline_figures.build_overview_figure(
         segments, 'wl', entries=entries
     ).layout
     plot_h = layout.height - layout.margin.t - layout.margin.b
@@ -1567,7 +1623,7 @@ class OverviewPanelsTest(absltest.TestCase):
 
   def _figure(self, entries):
     segments = builder.build_timeline(event_parser.parse_entries(entries))
-    return renderer.build_overview_figure(segments, 'wl', entries=entries)
+    return timeline_figures.build_overview_figure(segments, 'wl', entries=entries)
 
   def test_pathways_elastic_workload_has_both_panels(self):
     fig = self._figure(_PATHWAYS_ENTRIES)
@@ -1595,8 +1651,10 @@ class OverviewPanelsTest(absltest.TestCase):
         [y for y in step_tr.y if y is not None],
         [5.0, 5.0, 5.0, 12.0, 5.0, 5.0],
     )
-    self.assertNotIn(renderer._SLOW_STEP_COLOR, list(step_tr.marker.color))
-    self.assertEqual(step_tr.marker.color[4], renderer._JIT_STEP_COLOR)
+    self.assertNotIn(
+        timeline_figures._SLOW_STEP_COLOR, list(step_tr.marker.color)
+    )
+    self.assertEqual(step_tr.marker.color[4], timeline_figures._JIT_STEP_COLOR)
     self.assertEqual(step_tr.marker.symbol[4], 'square')
     self.assertIn(
         'Step time:</span> <b>12.00s</b> \u00b7 2.40\u00d7 baseline (5.00s)',
@@ -1662,7 +1720,7 @@ class OverviewPanelsTest(absltest.TestCase):
             label='Productive Steps',
         ),
     ]
-    fig = renderer.build_overview_figure(segs, 'wl')
+    fig = timeline_figures.build_overview_figure(segs, 'wl')
     self.assertEqual(list(fig.layout.meta['panels']), [])
     self.assertEqual(fig.layout.height, 465)
     self.assertEqual(fig.layout.xaxis.anchor, 'y')
@@ -1681,6 +1739,17 @@ class OverviewPanelsTest(absltest.TestCase):
     segments = builder.build_timeline(
         event_parser.parse_entries(_PATHWAYS_ENTRIES)
     )
+    report = report_builder.build_timeline_report(
+        segments, 'wl', entries=_PATHWAYS_ENTRIES
+    )
+    self.assertEqual(
+        report.overview_badges,
+        (
+            'Full Timeline & Sub-Event Overlay',
+            'Step Time vs. Baseline',
+            'Elastic Slices',
+        ),
+    )
     page = renderer.to_html_div(segments, 'wl', entries=_PATHWAYS_ENTRIES)
     self.assertIn(
         'Full Timeline &amp; Sub-Event Overlay &bull; Step Time vs. Baseline'
@@ -1690,6 +1759,13 @@ class OverviewPanelsTest(absltest.TestCase):
     self.assertIn('preserved productive / ', page)
     segments = builder.build_timeline(
         event_parser.parse_entries(_MCJAX_ENTRIES)
+    )
+    report = report_builder.build_timeline_report(
+        segments, 'wl', entries=_MCJAX_ENTRIES
+    )
+    self.assertEqual(
+        report.overview_badges,
+        ('Full Timeline & Sub-Event Overlay', 'Step Time vs. Baseline'),
     )
     page = renderer.to_html_div(segments, 'wl', entries=_MCJAX_ENTRIES)
     self.assertIn('Step Time vs. Baseline</span>', page)
@@ -1708,14 +1784,14 @@ class OverviewPanelsTest(absltest.TestCase):
     rec_stats = metrics.extract_recovery_incidents(entries, segments)
     self.assertEqual(rec_stats.baseline_step_time_s, 2.0)
 
-    fig = renderer.build_overview_figure(segments, 'wl', entries=entries)
+    fig = timeline_figures.build_overview_figure(segments, 'wl', entries=entries)
     step_tr = [tr for tr in fig.data if tr.name == 'Step time'][0]
     self.assertEqual(
         [y for y in step_tr.y if y is not None], [2.0] * 12 + [4.0] * 6
     )
     self.assertEqual(
         {c for c, y in zip(step_tr.marker.color, step_tr.y) if y is not None},
-        {renderer._STEP_LINE_COLOR},
+        {timeline_figures._STEP_LINE_COLOR},
     )
     self.assertIn(
         '<b>4.00s</b> \u00b7 1.00\u00d7 expected (4.00s: lower median of the'
@@ -1728,7 +1804,7 @@ class OverviewPanelsTest(absltest.TestCase):
     self.assertEqual(list(expected_tr.y), [4.0, 4.0, None])
     self.assertEqual(
         list(expected_tr.x[:2]),
-        [renderer._to_dt(52.0), renderer._to_dt(76.0)],
+        [formatting.to_dt(52.0), formatting.to_dt(76.0)],
     )
     (band,) = [
         s
@@ -1737,7 +1813,7 @@ class OverviewPanelsTest(absltest.TestCase):
     ]
     self.assertAlmostEqual(band.y0, 2.3)
     self.assertAlmostEqual(band.y1, 4.6)
-    self.assertEqual(band.fillcolor, renderer._BASELINE_BAND_COLOR)
+    self.assertEqual(band.fillcolor, timeline_figures._BASELINE_BAND_COLOR)
     self.assertGreater(fig.layout.yaxis2.range[1], 4.6)
     (legend,) = [a for a in fig.layout.annotations if a.yref == 'y2 domain']
     self.assertIn('\u25cf > 1.15\u00d7 expected', legend.text)
@@ -1748,7 +1824,9 @@ class OverviewPanelsTest(absltest.TestCase):
     # a 2s step that is slow for them although it takes the baseline.
     fig = self._figure(_slice_down_entries([1.5] * 5 + [2.0]))
     (step_tr,) = [tr for tr in fig.data if tr.name == 'Step time']
-    self.assertEqual(step_tr.marker.color[-1], renderer._SLOW_STEP_COLOR)
+    self.assertEqual(
+        step_tr.marker.color[-1], timeline_figures._SLOW_STEP_COLOR
+    )
     self.assertIn('1.33\u00d7 expected (1.50s', step_tr.customdata[-1])
     (expected_tr,) = [tr for tr in fig.data if tr.name == 'Expected step time']
     self.assertEqual(list(expected_tr.y), [1.5, 1.5, None])
@@ -1760,7 +1838,7 @@ class OverviewPanelsTest(absltest.TestCase):
         for s in shapes
         if s.type == 'rect' and s.yref == 'y2' and s.xref == 'x'
     ]
-    self.assertEqual(band.fillcolor, renderer._OVERVIEW_PLOT_BG_COLOR)
+    self.assertEqual(band.fillcolor, timeline_figures._OVERVIEW_PLOT_BG_COLOR)
     self.assertAlmostEqual(band.y0, 2.3)
     self.assertAlmostEqual(band.y1, 1.725)
     (line,) = [s for s in shapes if s.type == 'line' and s.yref == 'y2']
@@ -1771,7 +1849,9 @@ class OverviewPanelsTest(absltest.TestCase):
     # so these 4s steps are not slow although they take twice the baseline.
     fig = self._figure(_slice_down_entries([4.0] * 3))
     (step_tr,) = [tr for tr in fig.data if tr.name == 'Step time']
-    self.assertEqual(set(step_tr.marker.color), {renderer._STEP_LINE_COLOR})
+    self.assertEqual(
+        set(step_tr.marker.color), {timeline_figures._STEP_LINE_COLOR}
+    )
     self.assertIn(
         '1 of 2 slices active: no expected time (fewer than 5 steps with'
         ' them)',
@@ -1813,20 +1893,24 @@ class OverviewPanelsTest(absltest.TestCase):
     )
     fig = self._figure(entries)
     (step_tr,) = [tr for tr in fig.data if tr.yaxis == 'y2']
-    self.assertEqual(step_tr.marker.color[4], renderer._CKPT_STEP_COLOR)
+    self.assertEqual(step_tr.marker.color[4], timeline_figures._CKPT_STEP_COLOR)
     self.assertEqual(step_tr.marker.symbol[4], 'diamond')
     self.assertIn(
         'Slow: checkpoint save (3.0s) during the step', step_tr.customdata[4]
     )
-    self.assertEqual(step_tr.marker.color[7], renderer._SLOW_STEP_COLOR)
+    self.assertEqual(step_tr.marker.color[7], timeline_figures._SLOW_STEP_COLOR)
     self.assertEqual(step_tr.marker.symbol[7], 'circle')
     self.assertIn(
         'Slow: no checkpoint save or JIT compile in the step',
         step_tr.customdata[7],
     )
     self.assertEqual(
-        [c for c in step_tr.marker.color if c != renderer._STEP_LINE_COLOR],
-        [renderer._CKPT_STEP_COLOR, renderer._SLOW_STEP_COLOR],
+        [
+            c
+            for c in step_tr.marker.color
+            if c != timeline_figures._STEP_LINE_COLOR
+        ],
+        [timeline_figures._CKPT_STEP_COLOR, timeline_figures._SLOW_STEP_COLOR],
     )
     (legend,) = [a for a in fig.layout.annotations if a.yref == 'y2 domain']
     self.assertIn('Slow (> 1.15\u00d7 baseline): ', legend.text)

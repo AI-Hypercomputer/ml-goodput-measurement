@@ -1,0 +1,11 @@
+{% extends "base.html.j2" %}
+{#- The goodput timeline page of a workload (renderer.to_html_file): the
+sections of timeline_sections.html.j2 under the page header. -#}
+{% block title %}Goodput Events Timeline &mdash; {{ workload_id }}{% endblock %}
+{% block subtitle %}Interactive Workload &amp; MTTR Diagnostics{% endblock %}
+{% block page_css %}
+{{ static('timeline.css') }}
+{% endblock %}
+{% block body %}
+{% include "timeline_sections.html.j2" %}
+{% endblock %}

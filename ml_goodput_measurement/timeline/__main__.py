@@ -28,8 +28,15 @@ try:
   from absl import flags
   from cloud_goodput.ml_goodput_measurement.timeline import main
 except ModuleNotFoundError as e:
-  # pandas, plotly and absl-py come with the timeline extra, not the library.
-  if e.name and e.name.split('.')[0] in ('absl', 'pandas', 'plotly'):
+  # pandas, plotly, jinja2 and absl-py come with the timeline extra, not the
+  # library.
+  if e.name and e.name.split('.')[0] in (
+      'absl',
+      'jinja2',
+      'markupsafe',
+      'pandas',
+      'plotly',
+  ):
     sys.exit(
         f'{e}. The goodput timeline needs the timeline extra:'
         ' pip install "ml-goodput-measurement[timeline]"'

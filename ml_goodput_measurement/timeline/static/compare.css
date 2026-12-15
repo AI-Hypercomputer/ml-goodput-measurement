@@ -1,0 +1,69 @@
+/* Comparison page styles, on top of base.css. */
+.legend-bar {
+  display: flex; flex-wrap: wrap; gap: 22px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px;
+  margin-bottom: 14px; font-size: 13px; color: var(--text-2);
+}
+.leg-item { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.leg-dot { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+
+/* Cross-run comparison table. */
+table.summary th { white-space: normal; vertical-align: bottom; }
+table.summary th, table.summary td { padding: 11px 10px; }
+table.summary td.model, table.summary td.wl { white-space: nowrap; }
+table.summary tr.group-row td {
+  background: var(--accent-bg); color: var(--accent-dark); font-weight: 700;
+  font-size: 13px; padding: 7px 10px;
+}
+table.summary tr.group-note td {
+  background: var(--warn-bg); color: #7a4f01; font-size: 12.5px;
+  padding: 6px 10px;
+}
+.sub {
+  font-size: 11.5px; color: var(--muted); font-weight: 400;
+  white-space: nowrap; margin-top: 1px;
+}
+/* A "vs. baseline" change: gray, or green / red with a tone. */
+.sub.delta { white-space: normal; }
+.sub.delta.good { color: var(--good); }
+.sub.delta.bad { color: var(--bad); }
+.mini-bar {
+  width: 170px; height: 12px; background: var(--chip-bg); border-radius: 3px;
+  overflow: hidden; display: flex; margin-bottom: 3px;
+}
+.mini-seg { height: 100%; }
+.mini-sub { font-size: 11px; color: var(--muted); }
+.footnotes { margin: 8px 4px 0; font-size: 12.5px; color: var(--muted); }
+
+/* Recovery anatomy charts. */
+.plots-grid { display: grid; grid-template-columns: 1fr; gap: 20px; margin-top: 14px; }
+.plot-card h3 {
+  margin: 0 0 10px; font-size: 15px; display: flex;
+  justify-content: space-between; align-items: center; gap: 12px;
+}
+.plot-card .hint { font-size: 12px; font-weight: 400; color: var(--muted); }
+.chart-scroll { overflow-x: auto; }
+details.breakdown { margin-top: 12px; }
+details.breakdown summary {
+  cursor: pointer; font-size: 13px; font-weight: 600; color: var(--accent);
+}
+details.breakdown .table-wrap { margin-top: 10px; box-shadow: none; }
+table.cmp { font-size: 13px; }
+table.cmp th, table.cmp td { padding: 7px 12px; }
+table.cmp th { vertical-align: bottom; }
+table.cmp tr.subtotal td { background: var(--bg); font-weight: 600; }
+table.cmp tr.total td {
+  background: var(--accent-bg); color: var(--accent-dark); font-weight: 700;
+  border-top: 2px solid var(--accent);
+}
+
+/* Notes & Definitions. */
+.notes {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 16px 20px; font-size: 13.5px;
+  color: var(--text-2);
+}
+.notes h3 { font-size: 14px; margin: 6px 0 4px; color: var(--text); }
+.notes ul { margin: 0 0 10px 20px; padding: 0; }
+.notes ul.groups { list-style: none; margin-left: 2px; }
+.notes li { margin: 3px 0; }

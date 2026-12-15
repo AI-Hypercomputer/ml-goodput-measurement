@@ -1,0 +1,31 @@
+{#- The page skeleton shared by the timeline and comparison pages.
+
+Blocks: title (the <title> and <h1>), subtitle, meta (right side of the
+header; left out when empty), page_css (the page's own static/*.css) and body.
+The CSS is inlined, so a page is one self-contained file. -#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %}</title>
+  <style>
+{{ static('base.css') }}
+{% block page_css %}{% endblock %}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>{{ self.title() }}</h1>
+      <p>{% block subtitle %}{% endblock %}</p>
+    </div>
+{% if self.meta() %}
+    <div class="meta mono">{% block meta %}{% endblock %}</div>
+{% endif %}
+  </header>
+{% block body %}{% endblock %}
+</div>
+</body>
+</html>

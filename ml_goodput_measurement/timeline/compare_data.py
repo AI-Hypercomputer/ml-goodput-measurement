@@ -206,6 +206,26 @@ class JobSetInfo:
     return f'{self.model_name or "no model_name"}, {scale}'
 
 
+def is_safe_link(url: Any) -> bool:
+  """Returns whether `url` may be the href of a link: relative or http(s).
+
+  The link is opened from the comparison page, so no javascript: or data:
+  URLs. Browsers drop leading control characters, which urlsplit only strips
+  since Python 3.10.12 and 3.11.4, so control characters are rejected.
+
+  Args:
+    url: The URL; '' (no link) is safe.
+
+  Returns:
+    Whether the URL is a relative path or an http(s) URL.
+  """
+  return (
+      isinstance(url, str)
+      and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in url)
+      and urllib.parse.urlsplit(url.strip()).scheme in ('', 'http', 'https')
+  )
+
+
 @dataclasses.dataclass
 class WorkloadSpec:
   """A workload to compare and where to read its goodput logs from.
@@ -243,15 +263,7 @@ class WorkloadSpec:
           f' {d["baseline"]!r}.'
       )
     timeline_url = d.get('timeline_url') or ''
-    # The link is opened from the comparison page, so no javascript: URLs.
-    # Browsers drop leading control characters, which urlsplit only strips
-    # since Python 3.10.12 and 3.11.4, so control characters are rejected.
-    if (
-        not isinstance(timeline_url, str)
-        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in timeline_url)
-        or urllib.parse.urlsplit(timeline_url.strip()).scheme
-        not in ('', 'http', 'https')
-    ):
+    if not is_safe_link(timeline_url):
       raise ValueError(
           '"timeline_url" must be a relative path or an http(s) URL:'
           f' {d["workload_id"]} has {timeline_url!r}.'

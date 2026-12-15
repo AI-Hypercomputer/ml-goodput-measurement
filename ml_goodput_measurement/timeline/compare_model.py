@@ -447,7 +447,10 @@ def summary_row(
       model=s.model or DASH,
       mode=mode,
       workload_id=s.workload_id,
-      timeline_url=s.timeline_url,
+      # Checked again here, as a summary need not come from a WorkloadSpec.
+      timeline_url=(
+          s.timeline_url if compare_data.is_safe_link(s.timeline_url) else ''
+      ),
       scale=scale,
       goodput=goodput,
       incidents=Cell(incidents, sub=job_time),

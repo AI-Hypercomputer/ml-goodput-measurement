@@ -1,0 +1,86 @@
+{#- The Workload Metrics & Recovery Summary box of the timeline page: five KPI
+cards and the Per-Recovery Incident Breakdown table. `summary` is
+report_model.Summary; a metric that failed (None) shows N/A and links to the
+Warnings box. -#}
+{% macro see_warnings() %}<a class="see-warnings" href="#warnings">See Warnings</a>{% endmacro %}
+{% set recovery = summary.recovery %}
+<div class="card tl-summary">
+  <h3>Workload Metrics &amp; Recovery Summary</h3>
+  <div class="kpis">
+    {% if summary.goodput %}
+    <div class="kpi kpi-good">
+      <div class="kpi-label">Goodput %</div>
+      <div class="kpi-value">{{ summary.goodput.pct|pct(2) }}</div>
+      <div class="kpi-detail">{{ summary.goodput.productive_s|duration }} preserved productive / {{ summary.goodput.total_job_time_s|duration }} total job time &bull; Step {{ summary.goodput.last_step }}</div>
+    </div>
+    {% else %}
+    <div class="kpi kpi-bad">
+      <div class="kpi-label">Goodput %</div>
+      <div class="kpi-value">N/A</div>
+      <div class="kpi-detail">Goodput unavailable. {{ see_warnings() }}.</div>
+    </div>
+    {% endif %}
+    <div class="kpi">
+      <div class="kpi-label">Disruptions &amp; MTBI</div>
+      <div class="kpi-value">{% if recovery %}{{ recovery.num_incidents }} Incidents{% else %}N/A{% endif %}</div>
+      <div class="kpi-detail">MTBI: <b>{{ summary.mtbi_s|duration }}</b> between disruptions</div>
+    </div>
+    <div class="kpi kpi-mttr">
+      <div class="kpi-label">Total MTTR</div>
+      <div class="kpi-value">{{ summary.mttr_s|duration }}</div>
+      <div class="kpi-detail">Time to Recover + Lost Progress &bull; {% if recovery %}Min: {{ recovery.min_mttr_s|duration }} / Max: {{ recovery.max_mttr_s|duration }}{% else %}{{ see_warnings() }}{% endif %}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Time to Recover</div>
+      <div class="kpi-value">{{ summary.downtime_s|duration }}</div>
+      <div class="kpi-detail">Phases 1&ndash;9 ({{ summary.downtime_pct_of_mttr|pct }} of MTTR)</div>
+    </div>
+    <div class="kpi kpi-lost">
+      <div class="kpi-label">Lost Progress</div>
+      {% if recovery %}
+      <div class="kpi-value">{{ recovery.mean_lost_progress_s|duration }}</div>
+      <div class="kpi-detail">Avg <b>{{ '%.1f'|format(recovery.mean_rolled_back_steps) }} repeated steps</b> ({{ summary.lost_pct_of_mttr|pct }} of MTTR)</div>
+      {% else %}
+      <div class="kpi-value">N/A</div>
+      <div class="kpi-detail">{{ see_warnings() }}</div>
+      {% endif %}
+    </div>
+  </div>
+  <h4>Per-Recovery Incident Breakdown (Mean across {{ recovery.num_incidents|plural('Disruption') if recovery else 'N/A Disruptions' }})</h4>
+  <div class="table-wrap">
+    <table class="breakdown">
+      <thead>
+        <tr>
+          <th>Recovery Sub-Phase</th>
+          <th class="num">Mean</th>
+          <th class="num">Min / Max</th>
+          <th class="num">% MTTR</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% if recovery %}
+        {% for row in recovery.phases %}
+        {% set color = phase_colors.get(row.key, default_phase_color) if row.is_active else inactive_phase_color %}
+        {% set bar_width = '%.1f'|format([100.0, [0.0, row.pct_of_mttr]|max]|min) %}
+        <tr class="{{ 'active' if row.is_active else 'inactive' }}{% if row.key == 'lost_progress' %} lost{% endif %}">
+          <td class="phase"><span class="chip" style="background: {{ color }}"></span>{{ row.label }}</td>
+          <td class="num mean">{{ row.mean_s|duration }}</td>
+          <td class="num min-max">{{ row.min_s|duration }} / {{ row.max_s|duration }}{% if row.key == 'lost_progress' %} (Avg {{ '%.1f'|format(recovery.mean_rolled_back_steps) }} repeated steps){% endif %}</td>
+          <td class="num"><div class="pct-cell"><div class="pct-track"><div class="pct-bar" style="width: {{ bar_width }}%; background: {{ color }}"></div></div><span>{{ row.pct_of_mttr|pct }}</span></div></td>
+        </tr>
+        {% endfor %}
+        <tr class="total">
+          <td>Total Time to Recover (MTTR)</td>
+          <td class="num">{{ summary.mttr_s|duration }}</td>
+          <td class="num min-max">{{ recovery.min_mttr_s|duration }} / {{ recovery.max_mttr_s|duration }}</td>
+          <td class="num">100.0%</td>
+        </tr>
+      {% else %}
+        <tr class="na">
+          <td colspan="4">N/A: the recovery incidents could not be extracted. {{ see_warnings() }}.</td>
+        </tr>
+      {% endif %}
+      </tbody>
+    </table>
+  </div>
+</div>

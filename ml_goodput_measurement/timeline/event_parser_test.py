@@ -14,6 +14,7 @@
 
 """Tests for event_parser, builder, metrics, report_builder and renderer."""
 
+import re
 from unittest import mock
 
 from absl.testing import absltest
@@ -26,6 +27,7 @@ from cloud_goodput.ml_goodput_measurement.timeline import renderer
 from cloud_goodput.ml_goodput_measurement.timeline import report_builder
 from cloud_goodput.ml_goodput_measurement.timeline import report_model
 from cloud_goodput.ml_goodput_measurement.timeline import step_times
+from cloud_goodput.ml_goodput_measurement.timeline import templating
 from cloud_goodput.ml_goodput_measurement.timeline.figures import timeline as timeline_figures
 
 
@@ -441,7 +443,7 @@ class MetricsTest(absltest.TestCase):
     self.assertIn('id="warnings"', html_div)
     self.assertIn('1 warning:', html_div)
     self.assertIn('<b>Goodput</b>: <code', html_div)
-    self.assertIn('KeyError: &#x27;directory&#x27;', html_div)
+    self.assertIn('KeyError: &#39;directory&#39;', html_div)
     self.assertIn('Goodput unavailable.', html_div)
     self.assertIn('Disruptions &amp; MTBI', html_div)
     self.assertIn('0 Incidents', html_div)
@@ -458,8 +460,13 @@ class MetricsTest(absltest.TestCase):
     renderer.to_html_file(segments, 'wl<b>', path, entries=entries)
     with open(path, encoding='utf-8') as f:
       page = f.read()
-    self.assertIn('<title>Goodput Events Timeline - wl&lt;b&gt;</title>', page)
-    self.assertIn('Goodput Events Timeline &mdash; wl&lt;b&gt;</h1>', page)
+    self.assertIn(
+        '<title>Goodput Events Timeline &mdash; wl&lt;b&gt;</title>', page
+    )
+    self.assertIn('<h1>Goodput Events Timeline &mdash; wl&lt;b&gt;</h1>', page)
+    self.assertNotIn('wl<b>', page)
+    # The timeline page has no header meta, so no empty meta box either.
+    self.assertNotIn('class="meta mono"', page)
 
   def test_summary_lists_every_metric_error(self):
     entries = [
@@ -503,15 +510,20 @@ class MetricsTest(absltest.TestCase):
         {'job_end_time': 140.0},
     ]
     segments = builder.build_timeline(event_parser.parse_entries(entries))
+    real_render = templating.render
+
+    def fail_summary(template, **context):
+      if template == 'timeline_summary.html.j2':
+        raise TypeError('bad duration')
+      return real_render(template, **context)
+
     with mock.patch.object(
         metrics, 'calculate_goodput_metrics', side_effect=ValueError('zero')
-    ), mock.patch.object(
-        renderer, '_duration_or_na', side_effect=TypeError('bad duration')
-    ):
+    ), mock.patch.object(templating, 'render', side_effect=fail_summary):
       html_div = renderer.to_html_div(segments, 'test-wl', entries=entries)
     # The summary is left out, its error follows the metric errors in the
     # Warnings box and the navigation, and the page keeps its other sections.
-    self.assertNotIn('goodput-summary-box', html_div)
+    self.assertNotIn('Workload Metrics &amp; Recovery Summary', html_div)
     self.assertIn('2 warnings:', html_div)
     self.assertIn('\u26a0 Warnings (2)', html_div)
     self.assertIn('<b>Goodput</b>: <code', html_div)
@@ -1407,10 +1419,9 @@ class MetricsTest(absltest.TestCase):
     )
     self.assertIn('panels', layout.meta)
 
-    # On the page, the overview and the run's chart make room for a legend
-    # that wraps.
+    # On the page, one shared script makes room for legends that wrap.
     page = renderer.to_html_div(segments, 'wl', entries=entries)
-    self.assertEqual(page.count("gd.on('plotly_afterplot', fitLegend)"), 2)
+    self.assertEqual(page.count("gd.on('plotly_afterplot', fitLegend)"), 1)
     self.assertNotIn('{plot_id}', page)
 
 
@@ -1917,6 +1928,90 @@ class OverviewPanelsTest(absltest.TestCase):
     self.assertIn('\u25c6 checkpoint save', legend.text)
     self.assertIn('\u25cf other', legend.text)
     self.assertNotIn('JIT compile', legend.text)
+
+
+class RendererTest(absltest.TestCase):
+  """Renders the timeline page and its sections from the templates."""
+
+  def _render_file(self, entries):
+    segments = builder.build_timeline(
+        event_parser.parse_entries(_PATHWAYS_ENTRIES)
+    )
+    path = self.create_tempfile().full_path
+    renderer.to_html_file(segments, 'wl', path, entries=entries)
+    with open(path, encoding='utf-8') as f:
+      return f.read()
+
+  def _render_div(self, entries):
+    segments = builder.build_timeline(
+        event_parser.parse_entries(_PATHWAYS_ENTRIES)
+    )
+    return renderer.to_html_div(segments, 'wl', entries=entries)
+
+  def test_html_file(self):
+    page = self._render_file(_PATHWAYS_ENTRIES)
+    self.assertStartsWith(page, '<!DOCTYPE html>')
+    self.assertIn('<title>Goodput Events Timeline &mdash; wl</title>', page)
+    self.assertIn('<p>Interactive Workload &amp; MTTR Diagnostics</p>', page)
+    # base.css and timeline.css are inlined.
+    self.assertEqual(page.count('<style>'), 1)
+    self.assertIn('--accent:', page)
+    self.assertIn('.kpi-good', page)
+    self.assertIn('<nav><span class="label">Jump to:</span>', page)
+    self.assertIn('Workload Metrics &amp; Recovery Summary', page)
+    self.assertIn('<div class="kpi kpi-good">', page)
+    self.assertIn('<section id="overview" class="card tl-section">', page)
+    self.assertIn('<section id="run-1" class="card tl-section">', page)
+    self.assertIn('class="chart-divider"', page)
+    # One shared script makes room for legends that wrap across all charts.
+    self.assertEqual(page.count("gd.on('plotly_afterplot', fitLegend)"), 1)
+    self.assertNotIn('{plot_id}', page)
+    # The page is standalone: it includes plotly.js.
+    self.assertIn('plotly.js v', page)
+    self.assertNotIn('id="warnings"', page)
+
+  def test_html_file_without_entries(self):
+    page = self._render_file(None)
+    self.assertIn('<title>Goodput Events Timeline &mdash; wl</title>', page)
+    self.assertNotIn('Workload Metrics &amp; Recovery Summary', page)
+    self.assertNotIn('id="warnings"', page)
+    self.assertIn('<section id="overview" class="card tl-section">', page)
+    self.assertIn('<section id="run-1" class="card tl-section">', page)
+
+  def test_html_div(self):
+    div = self._render_div(_PATHWAYS_ENTRIES)
+    # Only the sections: no page, CSS or plotly.js.
+    self.assertStartsWith(div, '<nav>')
+    self.assertNotIn('<style', div)
+    self.assertNotIn('<html', div)
+    self.assertNotIn('<h1>', div)
+    self.assertNotIn('plotly.js v', div)
+    self.assertIn(
+        '<a href="#run-1">Run 2 <span class="note">(Recovery #1)</span></a>',
+        div,
+    )
+    self.assertIn('<div class="card tl-summary">', div)
+    self.assertIn('<section id="overview" class="card tl-section">', div)
+    self.assertIn('<section id="run-0" class="card tl-section">', div)
+    self.assertIn('<section id="run-1" class="card tl-section">', div)
+    self.assertIn('&uarr; Overview</a>', div)
+
+  def test_html_div_without_entries(self):
+    div = self._render_div(None)
+    self.assertNotIn('<style', div)
+    self.assertNotIn('tl-summary', div)
+    self.assertNotIn('id="warnings"', div)
+    self.assertIn('Workload Overview', div)
+    self.assertIn('<section id="run-1" class="card tl-section">', div)
+
+  def test_summary_has_inline_style_only_for_data(self):
+    div = self._render_div(_PATHWAYS_ENTRIES)
+    summary = div[div.index('tl-summary') : div.index('id="overview"')]
+    styles = re.findall(r'style="([^"]*)"', summary)
+    self.assertNotEmpty(styles)
+    for style in styles:
+      # A phase's color, and the width of its bar.
+      self.assertRegex(style, r'^(width: [0-9.]+%; )?background: #[0-9a-f]{6}$')
 
 
 if __name__ == '__main__':

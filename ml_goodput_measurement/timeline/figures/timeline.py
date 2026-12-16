@@ -310,9 +310,21 @@ def _add_topmost_hover_layer(fig: go.Figure, df: pd.DataFrame) -> None:
 def _hover(
     seg: builder.Segment, extra_lines: str = '', title_override: str = ''
 ) -> str:
+  """Builds Plotly hover HTML for a timeline segment.
+
+  Args:
+    seg: Segment being described.
+    extra_lines: Pre-escaped Plotly HTML appended after the duration line.
+    title_override: Plain-text header override (escaped here; defaults to
+      seg.label).
+
+  Returns:
+    Plotly hover HTML string.
+  """
   header = title_override or seg.label
   return (
-      f'<b>{header}</b><br><span style="color:#cbd5e1">Start:</span>   '
+      f'<b>{formatting.escape_plotly_html(header)}</b><br><span'
+      ' style="color:#cbd5e1">Start:</span>   '
       f' {formatting.fmt_dt(seg.start)}<br><span'
       ' style="color:#cbd5e1">End:</span>     '
       f' {formatting.fmt_dt(seg.end)}<br><span'
@@ -385,7 +397,10 @@ def _get_sub_event_details(
       for label, dur in sorted(
           grouped.items(), key=lambda x: x[1], reverse=True
       ):
-        lines.append(f'- {label}: {formatting.fmt_duration(dur)}')
+        lines.append(
+            f'- {formatting.escape_plotly_html(label)}:'
+            f' {formatting.fmt_duration(dur)}'
+        )
 
   return ('<br>' + '<br>'.join(lines)) if lines else ''
 
@@ -841,7 +856,9 @@ def build_overview_figure(
   overview_segs = [s for s in segments if s.kind in _OVERVIEW_KIND_LABELS]
   if not overview_segs:
     fig = go.Figure()
-    fig.update_layout(title=f'No data for {workload_id}')
+    fig.update_layout(
+        title=f'No data for {formatting.escape_plotly_html(workload_id)}'
+    )
     return fig
 
   if rec_stats is None and entries is not None:
@@ -953,7 +970,10 @@ def build_overview_figure(
           events.EventType.PRODUCTIVE_STEPS,
           events.EventType.LOST_PROGRESS,
       ):
-        sub_extra += f'<br>Occurs during: {matching_step.label}'
+        sub_extra += (
+            '<br>Occurs during:'
+            f' {formatting.escape_plotly_html(matching_step.label)}'
+        )
       records.append({
           'Task': 'Stepping',
           'Start': formatting.to_dt(s.start),
@@ -1076,7 +1096,10 @@ def build_overview_figure(
           color='#0f172a',
       ),
       title=dict(
-          text=f'<b>Overview \u2014 {workload_id}</b>',
+          text=(
+              '<b>Overview \u2014'
+              f' {formatting.escape_plotly_html(workload_id)}</b>'
+          ),
           y=1 - _OVERVIEW_TITLE_TOP_PX / height,
           x=0.0,
           xanchor='left',
@@ -1140,7 +1163,7 @@ def build_recovery_breakdown_figure(
 
   # Add the 10 recovery sub-phases from top to bottom.
   for key in reversed(metrics.RECOVERY_PHASE_ORDER):
-    raw_lbl = metrics.RECOVERY_PHASE_LABELS[key]
+    raw_lbl = formatting.escape_plotly_html(metrics.RECOVERY_PHASE_LABELS[key])
     val_s = float(incident.phases.get(key, 0.0))
     pct = (val_s / incident.mttr_s * 100.0) if incident.mttr_s > 0 else 0.0
     is_active = val_s > 0.05
@@ -1245,7 +1268,8 @@ def build_recovery_breakdown_figure(
       ),
       title=dict(
           text=(
-              f'<b>{run_title} \u2014 Recovery Time Breakdown</b> <span'
+              f'<b>{formatting.escape_plotly_html(run_title)} \u2014 Recovery'
+              ' Time Breakdown</b> <span'
               ' style="font-size:12px;color:#475569;font-weight:normal">(Total'
               f' MTTR: {formatting.fmt_duration(incident.mttr_s)} /'
               f' {incident.mttr_s:.1f}s \u2022 Time to Recover:'
@@ -1278,7 +1302,7 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
   """Builds a continuous bar chart for a run with wall-clock Time (UTC)."""
   if not segments:
     fig = go.Figure()
-    fig.update_layout(title=f'No data - {title}')
+    fig.update_layout(title=f'No data - {formatting.escape_plotly_html(title)}')
     return fig
 
   run_start = min(s.start for s in segments)
@@ -1355,7 +1379,7 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
     if 'custom_type' in seg.meta:
       extra += (
           '<br><span style="color:#cbd5e1">Event type:</span>'
-          f' {seg.meta["custom_type"]}'
+          f' {formatting.escape_plotly_html(seg.meta["custom_type"])}'
       )
 
     finish_ts = seg.end
@@ -1420,7 +1444,8 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
       ),
       title=dict(
           text=(
-              f'<b>{title} \u2014 Continuous Event Timeline</b> <span'
+              f'<b>{formatting.escape_plotly_html(title)} \u2014 Continuous'
+              ' Event Timeline</b> <span'
               ' style="font-size:12px;color:#475569;font-weight:normal">(Total'
               f' Span: {formatting.fmt_duration(total_span)} /'
               f' {total_span:.1f}s)</span>'

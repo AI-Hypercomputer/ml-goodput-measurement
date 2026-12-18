@@ -10,6 +10,7 @@ import math
 import multiprocessing
 from multiprocessing import synchronize
 import os
+import signal
 import threading
 import time
 from typing import Any
@@ -150,12 +151,49 @@ def _wait_for_job_end_entry(
   )
 
 
+def _restore_default_sigterm() -> None:
+  """Lets SIGTERM stop this uploader process.
+
+  The uploader is forked from the workload, so it inherits the workload's
+  SIGTERM handler, such as the one JAX's preemption service installs, and
+  terminate() would not stop it. signal.signal() works only in the main thread
+  of the main interpreter, which the worker is when it runs as its own process.
+  Elsewhere the handler stays, and the stop methods' SIGKILL still bounds the
+  shutdown.
+  """
+  if threading.current_thread() is not threading.main_thread():
+    return
+  try:
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+  except ValueError as e:
+    logger.warning('Could not restore the default SIGTERM handler: %s', e)
+
+
+def _terminate_process(
+    process: multiprocessing.Process, name: str, pid: int | None
+) -> None:
+  """Stops an uploader process that missed its grace period.
+
+  Sends SIGTERM first. If the process is still alive after a bounded wait, for
+  example because it ignores SIGTERM, sends SIGKILL, which cannot be caught.
+  """
+  process.terminate()
+  process.join(timeout=_PROCESS_TERMINATION_TIMEOUT_SECONDS)
+  if process.is_alive():
+    logger.warning(
+        '%s process (PID: %s) survived SIGTERM. Killing it.', name, pid
+    )
+    process.kill()
+    process.join()
+
+
 def _goodput_worker(
     config: dict,
     termination_event: synchronize.Event,
     final_flush_event: synchronize.Event,
 ):
   """Worker process for querying and uploading cumulative goodput."""
+  _restore_default_sigterm()
   pid = os.getpid()
   logger.info(
       '[PID: %s] Goodput worker process started for job: %s',
@@ -263,6 +301,7 @@ def _step_deviation_worker(
     final_flush_event: synchronize.Event,
 ):
   """Worker process for querying and uploading step deviation."""
+  _restore_default_sigterm()
   pid = os.getpid()
   logger.info(
       '[PID: %s] Step deviation worker process started for job: %s',
@@ -306,6 +345,7 @@ def _rolling_window_worker(
     final_flush_event: synchronize.Event,
 ):
   """Worker process for querying and uploading rolling window goodput."""
+  _restore_default_sigterm()
   pid = os.getpid()
   logger.info(
       '[PID: %s] Rolling window worker process started for job: %s',
@@ -1205,8 +1245,7 @@ class GoodputMonitor:
             ' Terminating forcefully.',
             pid,
         )
-        self._goodput_process.terminate()
-        self._goodput_process.join()
+        _terminate_process(self._goodput_process, 'Cumulative goodput', pid)
 
       exit_code = self._goodput_process.exitcode
       if exit_code:
@@ -1369,8 +1408,7 @@ class GoodputMonitor:
             ' Terminating forcefully.',
             pid,
         )
-        self._step_deviation_process.terminate()
-        self._step_deviation_process.join()
+        _terminate_process(self._step_deviation_process, 'Step deviation', pid)
 
       exit_code = self._step_deviation_process.exitcode
       if exit_code:
@@ -1481,8 +1519,7 @@ class GoodputMonitor:
             ' Terminating forcefully.',
             pid,
         )
-        self._rolling_window_process.terminate()
-        self._rolling_window_process.join()
+        _terminate_process(self._rolling_window_process, 'Rolling window', pid)
 
       exit_code = self._rolling_window_process.exitcode
       if exit_code:

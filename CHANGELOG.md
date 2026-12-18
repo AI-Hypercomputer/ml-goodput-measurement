@@ -23,6 +23,17 @@ To release a new version (e.g. from `1.0.0` -> `2.0.0`):
 
 ## [Unreleased]
 
+### Fixed
+
+* `stop_goodput_uploader()`, `stop_step_deviation_uploader()` and
+  `stop_rolling_window_goodput_uploader()` no longer hang when the uploader
+  process survives SIGTERM. The uploader is forked from the workload and
+  inherits its SIGTERM handler, such as the one JAX's preemption service
+  installs, so `terminate()` could leave it running and the unbounded `join()`
+  after it blocked shutdown. The uploaders now restore SIGTERM's default action,
+  and a stop that still finds the process alive after a bounded wait sends
+  SIGKILL.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

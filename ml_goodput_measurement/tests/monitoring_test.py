@@ -4,7 +4,9 @@ This module tests the GoodputMonitor class and its functionality, specifically
 the uploading of step deviation, goodput and badput data to Tensorboard.
 """
 
+import multiprocessing
 import os
+import signal
 import threading
 import time
 from unittest import mock
@@ -27,6 +29,21 @@ ValueType = gcp_metrics.ValueType
 
 patch = mock.patch
 _TEST_UPLOAD_INTERVAL = 1
+
+
+def _sleep_after_restoring_sigterm():
+  monitoring._restore_default_sigterm()
+  time.sleep(600)
+
+
+class _SlowCalculator:
+  """Every query blocks, like a long run's Cloud Logging query."""
+
+  def __init__(self, *args, **kwargs):
+    del args, kwargs
+
+  def __getattr__(self, name):
+    return lambda *args, **kwargs: time.sleep(600)
 
 
 class GoodputMonitorTests(absltest.TestCase):
@@ -310,7 +327,10 @@ class GoodputMonitorTests(absltest.TestCase):
     mock_process_instance.join.assert_any_call(timeout=10.0)
 
     mock_process_instance.terminate.assert_called_once()
-    self.assertEqual(mock_process_instance.join.call_count, 2)
+    # The mock process never exits, so the stop escalates to SIGKILL after the
+    # bounded wait that follows SIGTERM.
+    mock_process_instance.kill.assert_called_once()
+    self.assertEqual(mock_process_instance.join.call_count, 3)
     # Since the worker process was running, the cold parent-side fallback
     # query should not run.
     mock_final_goodput_upload.assert_not_called()
@@ -468,6 +488,90 @@ class GoodputMonitorTests(absltest.TestCase):
     goodput_monitor.stop_goodput_uploader()
 
     mock_process_instance.join.assert_any_call(timeout=45)
+
+  def _ignore_sigterm_in_parent(self):
+    """Ignores SIGTERM here, as JAX's preemption service makes a workload do."""
+    previous = signal.signal(signal.SIGTERM, lambda signum, frame: None)
+    self.addCleanup(signal.signal, signal.SIGTERM, previous)
+
+  def test_terminate_process_kills_a_process_that_survives_sigterm(self):
+    self._ignore_sigterm_in_parent()
+    self.enter_context(
+        mock.patch.object(monitoring, '_PROCESS_TERMINATION_TIMEOUT_SECONDS', 1)
+    )
+    # The child inherits the parent's SIGTERM handler, so SIGTERM won't stop it.
+    process = multiprocessing.Process(target=time.sleep, args=(600,))
+    process.start()
+
+    monitoring._terminate_process(process, 'Test', process.pid)
+
+    self.assertFalse(process.is_alive())
+    self.assertEqual(process.exitcode, -signal.SIGKILL)
+
+  def test_uploader_process_restores_default_sigterm(self):
+    self._ignore_sigterm_in_parent()
+    process = multiprocessing.Process(target=_sleep_after_restoring_sigterm)
+    process.start()
+    time.sleep(1)
+    process.terminate()
+    process.join(timeout=10)
+
+    self.assertFalse(process.is_alive())
+    self.assertEqual(process.exitcode, -signal.SIGTERM)
+
+  @patch('tensorboardX.writer.SummaryWriter')
+  @patch('google.cloud.logging.Client')
+  def test_stop_returns_when_a_busy_worker_ignores_sigterm(
+      self, mock_logger_client, mock_summary_writer
+  ):
+    """stop_*_uploader() used to hang forever in join() after terminate()."""
+    del mock_logger_client, mock_summary_writer
+    self._ignore_sigterm_in_parent()
+    self.enter_context(
+        mock.patch.object(monitoring, '_PROCESS_TERMINATION_TIMEOUT_SECONDS', 1)
+    )
+    self.enter_context(
+        mock.patch.object(monitoring, 'GoodputCalculator', _SlowCalculator)
+    )
+    goodput_monitor = monitoring.GoodputMonitor(
+        self.job_name,
+        self.logger_name,
+        self.tensorboard_dir,
+        upload_interval=_TEST_UPLOAD_INTERVAL,
+        monitoring_enabled=True,
+        gcp_options=GCPOptions(
+            enable_gcp_goodput_metrics=False,
+            enable_gcp_step_deviation_metrics=False,
+        ),
+        skip_final_flush=True,
+    )
+    for start, stop, process_attr in (
+        (
+            goodput_monitor.start_goodput_uploader,
+            goodput_monitor.stop_goodput_uploader,
+            '_goodput_process',
+        ),
+        (
+            lambda: goodput_monitor.start_rolling_window_goodput_uploader(
+                [60]
+            ),
+            goodput_monitor.stop_rolling_window_goodput_uploader,
+            '_rolling_window_process',
+        ),
+    ):
+      with self.subTest(process_attr):
+        start()
+        process = getattr(goodput_monitor, process_attr)
+        # Let the worker's first wait end, so it is inside a query.
+        time.sleep(_TEST_UPLOAD_INTERVAL + 1)
+        stopper = threading.Thread(target=stop, daemon=True)
+        stopper.start()
+        stopper.join(timeout=30)
+        hung = stopper.is_alive()
+        if hung:
+          process.kill()  # Let the test run end.
+        self.assertFalse(hung, 'stop hung in join() after terminate()')
+        self.assertFalse(process.is_alive())
 
   def test_run_with_timeout_none_blocks_until_done(self):
     func = MagicMock()

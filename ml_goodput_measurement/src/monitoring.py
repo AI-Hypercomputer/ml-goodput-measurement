@@ -156,11 +156,17 @@ def _restore_default_sigterm() -> None:
 
   The uploader is forked from the workload, so it inherits the workload's
   SIGTERM handler, such as the one JAX's preemption service installs, and
-  terminate() would not stop it. signal.signal() works only in the main
-  thread, which the worker is when it runs as its own process.
+  terminate() would not stop it. signal.signal() works only in the main thread
+  of the main interpreter, which the worker is when it runs as its own process.
+  Elsewhere the handler stays, and the stop methods' SIGKILL still bounds the
+  shutdown.
   """
-  if threading.current_thread() is threading.main_thread():
+  if threading.current_thread() is not threading.main_thread():
+    return
+  try:
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
+  except ValueError as e:
+    logger.warning('Could not restore the default SIGTERM handler: %s', e)
 
 
 def _terminate_process(

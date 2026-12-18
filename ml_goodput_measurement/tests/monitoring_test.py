@@ -519,6 +519,14 @@ class GoodputMonitorTests(absltest.TestCase):
     self.assertFalse(process.is_alive())
     self.assertEqual(process.exitcode, -signal.SIGTERM)
 
+  def test_restore_default_sigterm_tolerates_a_non_main_interpreter(self):
+    # signal.signal() raises ValueError outside the main interpreter.
+    with mock.patch.object(
+        monitoring.signal, 'signal', side_effect=ValueError('not main')
+    ):
+      with self.assertLogs(monitoring.logger, level='WARNING'):
+        monitoring._restore_default_sigterm()
+
   @patch('tensorboardX.writer.SummaryWriter')
   @patch('google.cloud.logging.Client')
   def test_stop_returns_when_a_busy_worker_ignores_sigterm(

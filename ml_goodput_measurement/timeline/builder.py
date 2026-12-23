@@ -372,9 +372,30 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
     elif len(my_steps) > 1:
       step_dur = (my_steps[-1] - my_steps[0]) / (len(my_steps) - 1)
     else:
-      step_dur = 60.0
+      last_ts = my_steps[-1]
+      step_dur = baseline.expected_s(last_ts, last_ts) or global_baseline_step
 
     step_block_end = min(my_steps[-1] + step_dur, nxt)
+
+    # Extend step_block_end for blocking compilation / custom events (e.g.,
+    # recompilation or evaluation) that begin within the last step so the step
+    # block does not cut across an active in-step event. Run before
+    # checkpoint_save (which extends via max) to avoid double-counting.
+    in_step_extras: list[tuple[float, float]] = []
+    for ivs in (parsed.compilation, *parsed.custom.values()):
+      for cs, ce in ivs:
+        clipped_end = min(ce, nxt)
+        if my_steps[-1] <= cs < clipped_end:
+          in_step_extras.append((cs, clipped_end))
+    in_step_extras.sort()
+    last_extra_end = my_steps[-1]
+    for cs, ce in in_step_extras:
+      if cs > step_block_end:
+        break
+      eff_start = max(cs, last_extra_end)
+      if ce > eff_start:
+        step_block_end = min(nxt, step_block_end + (ce - eff_start))
+        last_extra_end = ce
 
     # Extend step_block_end to include any blocking checkpoint_save during this
     # step block
@@ -389,8 +410,7 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
     # created.
     if (
         nxt in scale_up_starts
-        and my_steps[-1] < nxt <= my_steps[-1] + max(step_dur * 1.5, 90.0)
-        and nxt >= step_block_end
+        and step_block_end <= nxt <= step_block_end + max(step_dur * 1.5, 30.0)
     ):
       step_block_end = nxt
 

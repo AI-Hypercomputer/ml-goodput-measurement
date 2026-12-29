@@ -381,6 +381,244 @@ class BuilderTest(absltest.TestCase):
       self.assertEqual(actual.end, expected.end)
       self.assertEqual(actual.run_idx, expected.run_idx)
 
+  def test_single_step_run_uses_baseline_instead_of_60s_fallback(self):
+    # Run 0 establishes a 5s baseline. Run 1 executes a single repeated step 5
+    # at 45s and then hangs 45s before slice_down at 95s. The single-step run
+    # should last 5s (not 60s), exposing the 45s Interruption gap.
+    parsed = event_parser.ParsedLogs(
+        job_starts=[0.0],
+        job_ends=[120.0],
+        tpu_init=[(0.0, 5.0)],
+        training_prep=[],
+        data_loading=[],
+        steps=[
+            (1, 10.0),
+            (2, 15.0),
+            (3, 20.0),
+            (4, 25.0),
+            (5, 30.0),
+            (5, 45.0),
+            (5, 105.0),
+            (6, 110.0),
+            (7, 115.0),
+        ],
+        checkpoint_save=[],
+        checkpoint_restore=[],
+        elastic_scale_up=[],
+        elastic_slice_down=[(36.0, 39.0), (95.0, 98.0)],
+        elastic_reinitialization=[(39.0, 45.0), (98.0, 105.0)],
+        custom={},
+    )
+
+    segments = builder.build_timeline(parsed)
+    run1_wasted = [
+        s
+        for s in segments
+        if s.run_idx == 1 and s.kind == builder.EventType.WASTED_PROGRESS
+    ]
+    run1_inter = [
+        s
+        for s in segments
+        if s.run_idx == 1 and s.kind == builder.EventType.INTERRUPTION
+    ]
+    self.assertLen(run1_wasted, 1)
+    self.assertAlmostEqual(run1_wasted[0].start, 45.0)
+    self.assertAlmostEqual(run1_wasted[0].end, 50.0)
+    self.assertLen(run1_inter, 1)
+    self.assertAlmostEqual(run1_inter[0].start, 50.0)
+    self.assertAlmostEqual(run1_inter[0].end, 95.0)
+
+  def test_single_step_run_uses_expected_step_time_for_fewer_slices(self):
+    # 5s steps with 2/2 slices, 10s steps with 1/2 slices (5 consecutive deltas
+    # so Baseline.expected_s returns 10.0 for (1, 2)), followed by a single-step
+    # run at 1/2 slices.
+    steps = (
+        [(n, 10.0 + 5.0 * (n - 1)) for n in range(1, 6)]
+        + [(n, 60.0 + 10.0 * (n - 5)) for n in range(5, 11)]
+        + [(10, 200.0)]
+        + [(10, 260.0), (11, 265.0)]
+    )
+    parsed = event_parser.ParsedLogs(
+        job_starts=[0.0],
+        job_ends=[275.0],
+        tpu_init=[(0.0, 5.0)],
+        training_prep=[],
+        data_loading=[],
+        steps=steps,
+        checkpoint_save=[],
+        checkpoint_restore=[],
+        elastic_scale_up=[],
+        elastic_slice_down=[(40.0, 45.0), (130.0, 135.0), (240.0, 245.0)],
+        elastic_reinitialization=[
+            (45.0, 55.0),
+            (135.0, 145.0),
+            (245.0, 255.0),
+        ],
+        elastic_slice_counts=[
+            (0.0, 2, 2, 2),
+            (55.0, 1, 1, 2),
+            (255.0, 2, 2, 2),
+        ],
+        custom={},
+    )
+
+    segments = builder.build_timeline(parsed)
+    run2_wasted = [
+        s
+        for s in segments
+        if s.run_idx == 2 and s.kind == builder.EventType.WASTED_PROGRESS
+    ]
+    self.assertLen(run2_wasted, 1)
+    self.assertAlmostEqual(run2_wasted[0].start, 200.0)
+    self.assertAlmostEqual(run2_wasted[0].end, 210.0)
+
+  def test_in_step_compilation_and_custom_events_extend_step_block(self):
+    # 50s baseline; Run 1 has 1 step at 200s with overlapping custom
+    # (205..280, 75s) and compilation (270..290, +10s) events -> merged extra
+    # duration is 85s, so step_block_end = 200 + 50 + 85 = 335s. A late custom
+    # event starting after 335s (350..355) does not extend it.
+    parsed = event_parser.ParsedLogs(
+        job_starts=[0.0],
+        job_ends=[550.0],
+        tpu_init=[(0.0, 5.0)],
+        training_prep=[],
+        data_loading=[],
+        steps=[
+            (1, 10.0),
+            (2, 60.0),
+            (3, 110.0),
+            (3, 200.0),
+            (3, 410.0),
+            (4, 460.0),
+        ],
+        checkpoint_save=[],
+        checkpoint_restore=[],
+        elastic_scale_up=[],
+        elastic_slice_down=[(170.0, 180.0), (390.0, 395.0)],
+        elastic_reinitialization=[(180.0, 195.0), (395.0, 405.0)],
+        compilation=[(270.0, 290.0)],
+        custom={'COMPILATION_NO_XSC': [(205.0, 280.0), (350.0, 355.0)]},
+    )
+
+    segments = builder.build_timeline(parsed)
+    run1_wasted = [
+        s
+        for s in segments
+        if s.run_idx == 1 and s.kind == builder.EventType.WASTED_PROGRESS
+    ]
+    run1_inter = [
+        s
+        for s in segments
+        if s.run_idx == 1 and s.kind == builder.EventType.INTERRUPTION
+    ]
+    self.assertLen(run1_wasted, 1)
+    self.assertAlmostEqual(run1_wasted[0].start, 200.0)
+    self.assertAlmostEqual(run1_wasted[0].end, 335.0)
+    self.assertLen(run1_inter, 1)
+    self.assertAlmostEqual(run1_inter[0].start, 335.0)
+    self.assertAlmostEqual(run1_inter[0].end, 390.0)
+
+  def test_clean_elastic_scale_up_alignment_window(self):
+    cases = [
+        # Long-step (50s): degraded 95s single step (>90s old cap, <= 50 + 75s)
+        # aligns cleanly with no Interruption.
+        ('long_step_aligns_past_90s', 50.0, 95.0, (), False),
+        # Long-step (50s) with 75s in-step compile: step_block_end extends to
+        # +125s, so clean scale-up at +160s (<= +125 + 75s) aligns cleanly.
+        (
+            'long_step_with_in_step_compile_aligns',
+            50.0,
+            160.0,
+            ((5.0, 80.0),),
+            False,
+        ),
+        # Fast-step (5s): clean scale-up within 30s slack aligns cleanly.
+        ('fast_step_clean_scale_up_aligns', 5.0, 25.0, (), False),
+        # Fast-step (5s): 45s hang (>30s slack, <90s old cap) is not swallowed.
+        ('fast_step_hang_not_swallowed', 5.0, 50.0, (), True),
+    ]
+    for name, step_s, gap_s, custom_offsets, expect_interruption in cases:
+      with self.subTest(name=name):
+        run1_start = 10.0 + 3 * step_s + 20.0
+        ws = run1_start + gap_s
+        custom = {}
+        if custom_offsets:
+          custom['COMPILATION_NO_XSC'] = [
+              (run1_start + s, run1_start + e) for s, e in custom_offsets
+          ]
+        parsed = event_parser.ParsedLogs(
+            job_starts=[0.0],
+            job_ends=[ws + 3 * step_s + 30.0],
+            tpu_init=[(0.0, 5.0)],
+            training_prep=[],
+            data_loading=[],
+            steps=[
+                (1, 10.0),
+                (2, 10.0 + step_s),
+                (3, 10.0 + 2 * step_s),
+                (3, run1_start),
+                (4, ws + 20.0),
+                (5, ws + 20.0 + step_s),
+            ],
+            checkpoint_save=[],
+            checkpoint_restore=[],
+            elastic_scale_up=[(ws, ws + 10.0)],
+            elastic_slice_down=[(10.0 + 3 * step_s, 10.0 + 3 * step_s + 5.0)],
+            elastic_reinitialization=[
+                (10.0 + 3 * step_s + 5.0, run1_start - 2.0),
+                (ws + 10.0, ws + 18.0),
+            ],
+            custom=custom,
+        )
+        segments = builder.build_timeline(parsed)
+        run1_wasted = [
+            s
+            for s in segments
+            if s.run_idx == 1 and s.kind == builder.EventType.WASTED_PROGRESS
+        ]
+        run1_inter = [
+            s
+            for s in segments
+            if s.run_idx == 1 and s.kind == builder.EventType.INTERRUPTION
+        ]
+        self.assertLen(run1_wasted, 1)
+        self.assertAlmostEqual(run1_wasted[0].start, run1_start)
+        if expect_interruption:
+          self.assertAlmostEqual(run1_wasted[0].end, run1_start + step_s)
+          self.assertLen(run1_inter, 1)
+          self.assertAlmostEqual(run1_inter[0].start, run1_start + step_s)
+          self.assertAlmostEqual(run1_inter[0].end, ws)
+        else:
+          self.assertAlmostEqual(run1_wasted[0].end, ws)
+          self.assertEmpty(run1_inter)
+
+  def test_all_single_step_runs_fall_back_to_global_baseline(self):
+    # When no consecutive step deltas exist anywhere, baseline.step_time_s is
+    # 0.0 and single-step runs safely fall back to global_baseline_step (60s).
+    parsed = event_parser.ParsedLogs(
+        job_starts=[0.0],
+        job_ends=[250.0],
+        tpu_init=[(0.0, 5.0), (150.0, 155.0)],
+        training_prep=[],
+        data_loading=[],
+        steps=[(1, 10.0), (1, 160.0)],
+        checkpoint_save=[],
+        checkpoint_restore=[],
+        elastic_scale_up=[],
+        elastic_slice_down=[],
+        elastic_reinitialization=[],
+        custom={},
+    )
+
+    segments = builder.build_timeline(parsed)
+    run0_step = [
+        s
+        for s in segments
+        if s.run_idx == 0 and s.kind == builder.EventType.STEP_BLOCK
+    ]
+    self.assertLen(run0_step, 1)
+    self.assertAlmostEqual(run0_step[0].end, 70.0)
+
 
 class MetricsTest(absltest.TestCase):
 

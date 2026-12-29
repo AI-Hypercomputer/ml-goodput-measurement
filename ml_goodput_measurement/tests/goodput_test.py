@@ -3715,6 +3715,42 @@ class LateEntriesTest(googletest.TestCase):
     step_times = self.goodput_calculator._get_step_times(cached_entries)
     self.assertEqual(step_times, {0: 3.0, 1: 2.0, 2: 3.0})
 
+  def test_steps_not_read_yet_are_not_a_disruption(self):
+    self.goodput_recorder.record_job_start_time(_TEST_JOB_START_TIME)
+    # Steps 3 and 4 are not readable yet when the job end already is.
+    self._record_steps([(0, 0), (1, 3), (2, 6), (5, 15), (6, 18)])
+    self.goodput_recorder.record_job_end_time(self._step_time(21))
+    total_seconds = (self._step_time(21) - _TEST_JOB_START_TIME).total_seconds()
+
+    goodput_pct, badput, last_step = self.goodput_calculator.get_job_goodput(
+        include_badput_breakdown=True
+    )
+    details = self.goodput_calculator.get_job_goodput_details()
+    self.assertEqual(details[goodput_utils.MetricType.DISRUPTION_COUNT.value], 0)
+    self.assertEqual(badput[BadputType.WASTED_PROGRESS_FROM_DISRUPTION], 0.0)
+    self.assertEqual(last_step, 6)
+    # Steps 0, 1, 5 and 6 are credited; the 9 s gap is not, until it is read.
+    self.assertAlmostEqual(goodput_pct, 100 * 12.0 / total_seconds, places=3)
+
+    self._record_steps([(3, 9), (4, 12)])
+    goodput_pct, _, last_step = self.goodput_calculator.get_job_goodput(
+        include_badput_breakdown=True
+    )
+    self.assertEqual(last_step, 6)
+    self.assertAlmostEqual(goodput_pct, 100 * 21.0 / total_seconds, places=3)
+
+  def test_forward_jump_after_a_restart_is_a_disruption(self):
+    self.goodput_recorder.record_job_start_time(_TEST_JOB_START_TIME)
+    self._record_steps([(0, 0), (1, 3), (2, 6)])
+    # The job restarts and resumes past the last recorded step.
+    self.goodput_recorder.record_job_start_time(self._step_time(10))
+    self._record_steps([(5, 15), (6, 18)])
+    self.goodput_recorder.record_job_end_time(self._step_time(21))
+
+    self.goodput_calculator.get_job_goodput(include_badput_breakdown=True)
+    details = self.goodput_calculator.get_job_goodput_details()
+    self.assertEqual(details[goodput_utils.MetricType.DISRUPTION_COUNT.value], 1)
+
   def test_timeline_without_cursor_is_read_again(self):
     self.goodput_recorder.record_job_start_time(_TEST_JOB_START_TIME)
     self._record_steps([(0, 0), (1, 3)])

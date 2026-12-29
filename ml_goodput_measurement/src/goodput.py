@@ -1601,10 +1601,10 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
               deducted_save_keys.add((prev_step, is_local))
 
         if curr_step_num <= curr_step:
-          self._historical_step_times[prev_step] = adjusted_delta
           if curr_step_num - 1 != prev_step:
+            # Steps not read yet; the interval spans several steps.
             continue
-
+          self._historical_step_times[prev_step] = adjusted_delta
           total_productive_time += adjusted_delta
           step_times.append(adjusted_delta)
           steps_in_segment += 1
@@ -1943,7 +1943,11 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
         else:
           # The last recorded step, in O(1) rather than copying every key.
           prev_step = next(reversed(step_start_data))
-          if curr_step > prev_step + 1:
+          restarted = (
+              pending_restart_time is not None
+              and pending_restart_time > step_start_data[prev_step]
+          )
+          if curr_step > prev_step + 1 and restarted:
             _handle_segment_restart(
                 'jump_forward', curr_step, prev_step, pending_restart_time
             )
@@ -1955,16 +1959,17 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
             )
             step_start_data = {curr_step: payload[_STEP_START_TIME]}
             pending_restart_time = None
-          elif (
-              pending_restart_time is not None
-              and pending_restart_time > step_start_data[prev_step]
-          ):
+          elif restarted:
             _handle_segment_restart(
                 'sequential', curr_step, prev_step, pending_restart_time
             )
             step_start_data = {curr_step: payload[_STEP_START_TIME]}
             pending_restart_time = None
           else:
+            # A forward gap without a restart in between means the skipped
+            # steps' entries are not readable yet (Cloud Logging can make a
+            # later batch queryable before an earlier one), not lost progress.
+            # The gap is not credited until those entries are read.
             step_start_data[curr_step] = payload[_STEP_START_TIME]
             pending_restart_time = None
 

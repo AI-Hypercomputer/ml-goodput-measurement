@@ -613,6 +613,43 @@ class GoodputMonitorTests(absltest.TestCase):
     # Exactly one call: the final flush. No periodic cycle ever ran.
     mock_query_and_upload_once.assert_called_once()
 
+  def test_rolling_window_worker_queries_each_window_with_its_own_calculator(
+      self,
+  ):
+    """Each window keeps its own incremental read state across cycles."""
+    calculators = [MagicMock(name='calc_3600'), MagicMock(name='calc_86400')]
+    termination_event = MagicMock()
+    termination_event.wait.side_effect = [False, False, True]
+    final_flush_event = MagicMock()
+    final_flush_event.is_set.return_value = True
+    with (
+        patch.object(monitoring, '_arm_parent_death_guard'),
+        patch.object(
+            monitoring, '_create_goodput_calculator', side_effect=calculators
+        ),
+        patch.object(monitoring, '_create_gcp_metrics_sender'),
+        patch.object(monitoring, '_upload_interval_goodput_metrics_to_gcm'),
+    ):
+      monitoring._rolling_window_worker(
+          {
+              'job_name': 'test-run',
+              'upload_interval': 1,
+              'rolling_windows': [3600, 86400],
+          },
+          termination_event,
+          final_flush_event,
+      )
+
+    # Two periodic cycles and the final flush, each window on its calculator.
+    for calculator, window_seconds in zip(calculators, (3600, 86400)):
+      calls = calculator.get_interval_metric_details.call_args_list
+      self.assertLen(calls, 3)
+      for call in calls:
+        window_start, window_end = call.args
+        self.assertEqual(
+            (window_end - window_start).total_seconds(), window_seconds
+        )
+
   def _patch_monitoring_clock(self) -> dict:
     """Replaces time.sleep/time.monotonic with a fake clock for this test."""
     clock = {'now': 0.0, 'sleeps': []}

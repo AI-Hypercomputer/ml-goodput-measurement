@@ -423,7 +423,13 @@ def _rolling_window_worker(
       pid,
       config['job_name'],
   )
-  calculator = _create_goodput_calculator(config)
+  # One calculator per window: each keeps the incremental read state of its
+  # own window. With one shared calculator, every window after the first
+  # started before the previous query and re-read its whole window each cycle.
+  calculators = {
+      window_size: _create_goodput_calculator(config)
+      for window_size in config['rolling_windows']
+  }
   metrics_sender = _create_gcp_metrics_sender(config)
 
   while not termination_event.wait(timeout=config['upload_interval']):
@@ -432,9 +438,9 @@ def _rolling_window_worker(
       try:
         window_start = now - datetime.timedelta(seconds=window_size)
         window_start = window_start.replace(tzinfo=datetime.timezone.utc)
-        interval_metric_details = calculator.get_interval_metric_details(
-            window_start, now
-        )
+        interval_metric_details = calculators[
+            window_size
+        ].get_interval_metric_details(window_start, now)
         _upload_interval_goodput_metrics_to_gcm(
             metrics_sender, interval_metric_details, config  # pyrefly: ignore[bad-argument-type]
         )
@@ -460,9 +466,9 @@ def _rolling_window_worker(
       try:
         window_start = now - datetime.timedelta(seconds=window_size)
         window_start = window_start.replace(tzinfo=datetime.timezone.utc)
-        interval_metric_details = calculator.get_interval_metric_details(
-            window_start, now
-        )
+        interval_metric_details = calculators[
+            window_size
+        ].get_interval_metric_details(window_start, now)
         _upload_interval_goodput_metrics_to_gcm(
             metrics_sender, interval_metric_details, config  # pyrefly: ignore[bad-argument-type]
         )

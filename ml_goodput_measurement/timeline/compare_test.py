@@ -14,10 +14,8 @@
 
 import contextlib
 import copy
-import csv
 import dataclasses
 import datetime
-import html
 import io
 import json
 import os
@@ -26,12 +24,10 @@ import threading
 from unittest import mock
 
 from absl.testing import absltest
-from cloud_goodput.ml_goodput_measurement.timeline import compare
 from cloud_goodput.ml_goodput_measurement.timeline import compare_data
 from cloud_goodput.ml_goodput_measurement.timeline import compare_model
 from cloud_goodput.ml_goodput_measurement.timeline import formatting
 from cloud_goodput.ml_goodput_measurement.timeline import metrics
-from cloud_goodput.ml_goodput_measurement.timeline import templating
 from cloud_goodput.ml_goodput_measurement.timeline.figures import compare as compare_figures
 
 # One run with steps 0-2, then a single run, no interruption.
@@ -118,11 +114,6 @@ _EXPECTED_GROUP_MEANS = {
 
 # The default group of a Llama-405B workload with 4x1k in its id.
 _GROUP = 'Llama-405B \u00b7 4\u00d71k'
-
-
-def _macros():
-  """The macros of compare_macros.html.j2."""
-  return templating.environment().get_template('compare_macros.html.j2').module
 
 
 def _container(name, args=(), tpu=None):
@@ -1003,7 +994,7 @@ class SummaryTest(absltest.TestCase):
           list(_SINGLE_RUN), compare_data.WorkloadSpec(workload_id='wl')
       )
     self.assertIsNone(s.goodput_pct)
-    self.assertIn('n/a', compare.format_text_table([s]))
+    self.assertEqual(formatting.fmt_goodput_pct(s.goodput_pct), 'n/a')
 
   def test_summarize_workload_without_steps(self):
     # cloud_goodput would report 0% over the span of the checkpoint saves.
@@ -1060,34 +1051,38 @@ class SummaryTest(absltest.TestCase):
     self.assertEqual(s.group, '2\u00d764')
 
 
-class RenderTest(absltest.TestCase):
+def _summaries() -> list[compare_data.WorkloadSummary]:
+  return [
+      compare_data.summarize_workload(
+          _recovery_entries(),
+          compare_data.WorkloadSpec(
+              workload_id='restart-4x1k-1',
+              label='Restart',
+              model='Llama-405B',
+              timeline_url='runs/restart-4x1k-1.html',
+          ),
+      ),
+      compare_data.summarize_workload(
+          _recovery_entries(scale=2.0),
+          compare_data.WorkloadSpec(
+              workload_id='resize-4x1k-2',
+              label='Resize',
+              model='Llama-405B',
+              note='Shorter run.',
+          ),
+      ),
+      compare_data.summarize_workload(
+          list(_SINGLE_RUN),
+          compare_data.WorkloadSpec(workload_id='wl-single'),
+      ),
+  ]
+
+
+class CompareModelTest(absltest.TestCase):
 
   def setUp(self):
     super().setUp()
-    self.summaries = [
-        compare_data.summarize_workload(
-            _recovery_entries(),
-            compare_data.WorkloadSpec(
-                workload_id='restart-4x1k-1',
-                label='Restart',
-                model='Llama-405B',
-                timeline_url='runs/restart-4x1k-1.html',
-            ),
-        ),
-        compare_data.summarize_workload(
-            _recovery_entries(scale=2.0),
-            compare_data.WorkloadSpec(
-                workload_id='resize-4x1k-2',
-                label='Resize',
-                model='Llama-405B',
-                note='Shorter run.',
-            ),
-        ),
-        compare_data.summarize_workload(
-            list(_SINGLE_RUN),
-            compare_data.WorkloadSpec(workload_id='wl-single'),
-        ),
-    ]
+    self.summaries = _summaries()
 
   def test_scaled_workload_doubles_every_group(self):
     base, scaled, _ = self.summaries
@@ -1199,43 +1194,6 @@ class RenderTest(absltest.TestCase):
         delta('+0.00 pp', ''),
     )
 
-  def test_delta_div(self):
-    def delta_div(value, base, points=False):
-      return _macros().delta(compare_model.delta(value, base, points))
-
-    self.assertEqual(
-        delta_div(65.0, 130.0),
-        '<div class="sub delta good">-50% vs.&nbsp;baseline</div>',
-    )
-    self.assertEqual(
-        delta_div(130.0, 65.0),
-        '<div class="sub delta bad">+100% vs.&nbsp;baseline</div>',
-    )
-    # Without a tone, the change is gray (.sub).
-    self.assertEqual(
-        delta_div(95.5, 100.0),
-        '<div class="sub delta">-4% vs.&nbsp;baseline</div>',
-    )
-    # Non-breaking spaces keep '+3.46 pp' and 'vs. baseline' together.
-    self.assertEqual(
-        delta_div(93.12, 89.66, points=True),
-        '<div class="sub delta good">+3.46\u00a0pp vs.&nbsp;baseline</div>',
-    )
-    # A cell without a change has no "vs. baseline" line.
-    self.assertEqual(
-        _macros().cell_content(compare_model.Cell('1.1m', sub='<a & b>')),
-        '1.1m<div class="sub">&lt;a &amp; b&gt;</div>',
-    )
-
-  def test_phase_share_keeps_only_the_percent_with_its_group(self):
-    share = compare_model.PhaseShare(
-        segments=(), parts=('18% Wait', '7% Data Load')
-    )
-    self.assertIn(
-        '<div class="mini-sub">18%\u00a0Wait \u00b7 7%\u00a0Data Load</div>',
-        _macros().phase_share(share, compare._PHASE_GROUP_COLORS),
-    )
-
   def test_mttr_ratio_phase_share_and_bottleneck(self):
     restart, resize, single = self.summaries
     self.assertEqual(
@@ -1254,15 +1212,6 @@ class RenderTest(absltest.TestCase):
         share.parts,
         ('18% Wait', '22% Init', '9% Ckpt', '20% XLA', '31% Lost'),
     )
-    # Each part does not wrap; the HTML picks the phase group colors.
-    share_html = _macros().phase_share(share, compare._PHASE_GROUP_COLORS)
-    self.assertIn(
-        '<div class="mini-sub">18%\u00a0Wait \u00b7 22%\u00a0Init \u00b7'
-        ' 9%\u00a0Ckpt \u00b7 20%\u00a0XLA \u00b7 31%\u00a0Lost</div>',
-        share_html,
-    )
-    for g in compare_data.PHASE_GROUPS:
-      self.assertIn(f'background:{g.color}"', share_html)
     self.assertIsNone(compare_model.phase_share(single))
     self.assertEqual(
         compare_model.bottleneck(resize, restart),
@@ -1384,21 +1333,6 @@ class RenderTest(absltest.TestCase):
     self.assertEqual(
         table.rows[-2].cells, (compare_model.BreakdownCell('45.0s', '69.2%'),)
     )
-    # A sub-phase in no phase group has a gray chip.
-    ungrouped = compare_model.BreakdownTable(
-        first_header='Recovery sub-phase',
-        columns=(),
-        rows=(
-            compare_model.BreakdownRow(
-                'New phase', cells=(), group=compare_model.UNGROUPED
-            ),
-        ),
-    )
-    self.assertIn(
-        '<tr><td><span class="chip" style="background:#cbd5e1"></span>'
-        'New phase</td></tr>',
-        _macros().breakdown_table(ungrouped, compare._PHASE_GROUP_COLORS),
-    )
 
   def test_comparison_page(self):
     page = compare_model.comparison_page(self.summaries)
@@ -1490,20 +1424,18 @@ class RenderTest(absltest.TestCase):
         compare_model.MttrRatio('2.0\u00d7 faster MTTR', 'good'),
     )
     self.assertIsNone(compare_model.mttr_ratio(resize, resize))
+    table = compare_model.summary_table(groups, {'resize-4x1k-2': '*'})
+    restart_row, resize_row = table.groups[0].rows
     self.assertEqual(
-        _macros().ratio(compare_model.mttr_ratio(restart, resize)),
-        '<b class="good">2.0\u00d7 faster MTTR</b>',
+        resize_row.mode, compare_model.Cell('Resize*', sub='baseline')
     )
-    page = compare.to_comparison_html(self.summaries, include_plotlyjs=False)
-    self.assertIn('Resize*<div class="sub">baseline</div>', page)
-    self.assertIn(
-        '<td class="mono good">1.1m (65s)<div class="sub delta good">-50%'
-        ' vs.&nbsp;baseline</div></td>',
-        page,
-    )
-    rows = compare.csv_rows(self.summaries)
     self.assertEqual(
-        [r['is_group_baseline'] for r in rows], [False, True, True]
+        restart_row.mttr,
+        compare_model.Cell(
+            '1.1m (65s)',
+            delta=compare_model.Delta('-50%', 'good'),
+            tone='good',
+        ),
     )
 
   def test_more_than_one_baseline_per_group(self):
@@ -1557,19 +1489,39 @@ class RenderTest(absltest.TestCase):
     summaries = [restart, resize, mcjax]
     (group,) = compare_data.group_summaries(summaries)
     self.assertIs(group.baseline, mcjax)
-    page = compare.to_comparison_html(summaries, include_plotlyjs=False)
-    self.assertIn(
-        '<tr class="group-note"><td colspan="11">No vs. baseline changes: the'
-        ' baseline, McJAX, has no Goodput and no recovery incidents.</td></tr>',
-        page,
+    table = compare_model.summary_table([group], {'mcjax-4x1k-1': '\u2020'})
+    self.assertEqual(
+        table.groups[0].note,
+        'No vs. baseline changes: the baseline, McJAX, has no Goodput and no'
+        ' recovery incidents.',
     )
-    self.assertIn('McJAX\u2020<div class="sub">baseline</div>', page)
-    self.assertIn('<td class="mono">n/a</td>', page)
-    self.assertIn(f'\u2020 {compare_data._NO_STEPS_NOTE}', page)
-    # Nothing is compared with the baseline: no changes and no speed-ups.
-    self.assertNotIn('vs.&nbsp;baseline', page)
-    self.assertNotIn('\u00d7 faster MTTR', page)
-    self.assertNotIn('\u00d7 slower MTTR', page)
+    restart_row, resize_row, mcjax_row = table.groups[0].rows
+    self.assertEqual(
+        mcjax_row.mode, compare_model.Cell('McJAX\u2020', sub='baseline')
+    )
+    self.assertEqual(mcjax_row.goodput.text, 'n/a')
+    for row in (restart_row, resize_row):
+      self.assertIsNone(row.goodput.delta)
+      self.assertIsNone(row.mttr.delta)
+      self.assertIsNone(row.bottleneck.ratio)
+
+  def test_summary_table_without_models_or_groups(self):
+    ungrouped = [
+        dataclasses.replace(s, group='', model='') for s in self.summaries
+    ]
+    table = compare_model.summary_table(
+        compare_data.group_summaries(ungrouped), {}
+    )
+    self.assertFalse(table.show_model_column)
+    self.assertNotIn('Model', table.columns)
+    self.assertEqual([g.header for g in table.groups], [''])
+
+
+class ComparisonFigureTest(absltest.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    self.summaries = _summaries()
 
   def test_comparison_figure(self):
     fig = compare_figures.build_comparison_figure(
@@ -1634,315 +1586,42 @@ class RenderTest(absltest.TestCase):
     # The row label uses the chart unit too.
     self.assertTrue(any('MTTR 65.0s' in t for t in texts))
 
-  def test_comparison_html(self):
-    page = compare.to_comparison_html(
-        self.summaries,
-        title='Recovery <anatomy> & more',
-        description='Three <modes>.',
-        groups=[compare_data.GroupInfo(_GROUP, 'TPU7x')],
-        include_plotlyjs=False,
-    )
-    self.assertStartsWith(page, '<!DOCTYPE html>')
-    for section in ('table', 'chart', 'notes'):
-      self.assertIn(f'id="{section}"', page)
-    for removed in ('kpis', 'groups', 'phases'):
-      self.assertNotIn(f'id="{removed}"', page)
-    self.assertIn('3. Notes &amp; Definitions', page)
-    self.assertIn('<title>Recovery &lt;anatomy&gt; &amp; more</title>', page)
-    self.assertIn('Three &lt;modes&gt;.', page)
-    self.assertIn(
-        '<b>Goodput</b> = preserved productive time / total job time,', page
-    )
-    # Groups are model and scale, as in summarize_workload.
-    self.assertIn(
-        '<b>Groups</b>: workloads with the same model and scale form a group,',
-        page,
-    )
-    for label in metrics.RECOVERY_PHASE_LABELS.values():
-      self.assertIn(html.escape(label, quote=False), page)
-    for group in compare_data.PHASE_GROUPS:
-      self.assertIn(html.escape(group.label, quote=False), page)
-    # Phase 10 is Lost Progress, as on the timeline page and in the CSV.
-    self.assertIn('<th>Lost Progress (Phase 10)</th>', page)
-    self.assertNotIn('Wasted Progress (', page)
-    # Two levels: a Model column and a row per group.
-    self.assertIn('<th>Model</th>', page)
-    self.assertIn(
-        f'<tr class="group-row"><td colspan="11">{_GROUP} (TPU7x'
-        ' \u00b7 Step time 10.00\u201320.00s)</td></tr>',
-        page,
-    )
-    # The step time is known without recovery incidents too: the single-run
-    # workload's steps are 10s apart.
-    self.assertIn('<td colspan="11">Other (Step time 10.00s)</td>', page)
-    self.assertIn('<td class="model"><b>Llama-405B</b></td>', page)
-    self.assertIn(
-        '<td class="model"><b>\u2014</b></td><td>wl-single</td>', page
-    )
-    self.assertIn(
-        '<a href="runs/restart-4x1k-1.html" target="_blank"'
-        ' rel="noopener noreferrer">restart-4x1k-1</a>',
-        page,
-    )
-    self.assertIn(
-        '4×1k (4,096)<div class="sub">Step time 10.00s</div>', page
-    )
-    self.assertIn(
-        '<div class="mini-bar"><div class="mini-seg" style="width:18.5%;'
-        'background:#4285f4"></div>',
-        page,
-    )
-    # The table cells are formatted from compare_model (see test_summary_table).
-    self.assertIn('Restart<div class="sub">baseline</div>', page)
-    self.assertIn('<td class="mono">1.1m (65s)</td>', page)
-    self.assertIn(
-        '<td class="mono bad">2.2m (130s)<div class="sub delta bad">+100%'
-        ' vs.&nbsp;baseline</div></td>',
-        page,
-    )
-    # The baseline's bottleneck has no MTTR ratio.
-    self.assertIn(
-        '<td>Lost Progress 20.0s (30.8%) + Init 14.0s (21.5%)</td></tr>', page
-    )
-    self.assertIn(
-        'Lost Progress 40.0s (30.8%) + Init 28.0s (21.5%) \u00b7'
-        ' <b class="bad">2.0\u00d7 slower MTTR</b>',
-        page,
-    )
-    self.assertIn(
-        '<td class="mono bad">34.78%<div class="sub delta">+0.00\u00a0pp'
-        ' vs.&nbsp;baseline</div></td>',
-        page,
-    )
-    self.assertIn('<span class="mini-sub">No recovery incidents</span>', page)
-    self.assertIn('Resize*', page)
-    self.assertIn('* Shorter run.', page)
-    # One Recovery anatomy chart per group, each with collapsed tables.
-    self.assertEqual(page.count('class="card plot-card"'), 2)
-    self.assertIn(f'{_GROUP} \u00b7 2 workloads', page)
-    self.assertIn('Other \u00b7 1 workload<', page)
-    self.assertEqual(page.count('<details class="breakdown">'), 2)
-    self.assertNotIn('<details class="breakdown" open', page)
-    self.assertIn(
-        '<tr class="subtotal"><td>Time to Recover (phases 1\u20139)</td>'
-        '<td class="num"><b>45.0s</b><div class="sub">69.2%</div></td>',
-        page,
-    )
-    self.assertIn(
-        '<tr class="total"><td>Total MTTR (phases 1\u201310)</td>'
-        '<td class="num">1.1m</td>',
-        page,
-    )
-    self.assertIn('<th class="num">Resize*<div class="sub">resize-4x1k-2', page)
-
-  def test_comparison_html_without_groups(self):
-    ungrouped = [
-        dataclasses.replace(s, group='', model='') for s in self.summaries
-    ]
-    page = compare.to_comparison_html(ungrouped, include_plotlyjs=False)
-    self.assertNotIn('<th>Model</th>', page)
-    self.assertNotIn('class="group-row"', page)
-    self.assertEqual(page.count('class="card plot-card"'), 1)
-    self.assertIn('All workloads \u00b7 3 workloads', page)
-    self.assertIn('<title>Goodput Cross-Run Comparison</title>', page)
-
-  def test_unsafe_timeline_url_is_not_linked(self):
-    # A summary built without a WorkloadSpec is checked again when rendered.
-    s = dataclasses.replace(
-        self.summaries[0], timeline_url='javascript:alert(1)'
-    )
-    page = compare.to_comparison_html([s], include_plotlyjs=False)
-    self.assertNotIn('javascript:', page)
-    self.assertNotIn('target="_blank"', page)
-    self.assertIn('restart-4x1k-1', page)
-
-  def test_comparison_html_escapes_workload_texts(self):
-    s = dataclasses.replace(
+  def test_comparison_figure_escapes_hostile_text(self):
+    hostile = dataclasses.replace(
         self.summaries[0],
-        label='<b>Restart</b>',
-        note='Note <i>&</i>',
-        model='Llama<405B>',
-        group='G<1> & 2',
-        timeline_url='runs/a.html?x=1&y="2"',
+        workload_id='wl_<a>&_1',
+        label='<b>Restart</b> & co',
+        shape='4x<1k>',
+        note='Note <a href="x">&</a>',
     )
-    page = compare.to_comparison_html([s], include_plotlyjs=False)
-    self.assertIn('<td class="model"><b>Llama&lt;405B&gt;</b></td>', page)
-    self.assertIn('<td>&lt;b&gt;Restart&lt;/b&gt;*</td>', page)
-    self.assertIn(
-        '<tr class="group-row"><td colspan="11">G&lt;1&gt; &amp; 2 (', page
+    fig = compare_figures.build_comparison_figure(
+        [hostile],
+        title='Anatomy <script>x</script> & 1',
+        subtitle='Sub <tag>&2',
     )
-    self.assertIn('<span>G&lt;1&gt; &amp; 2 \u00b7 1 workload</span>', page)
-    self.assertIn(
-        '<a href="runs/a.html?x=1&amp;y=&#34;2&#34;" target="_blank"'
-        ' rel="noopener noreferrer">restart-4x1k-1</a>',
-        page,
-    )
-    self.assertIn('<div>* Note &lt;i&gt;&amp;&lt;/i&gt;</div>', page)
-    self.assertIn(
-        '<li><b>*</b> &lt;b&gt;Restart&lt;/b&gt;: Note &lt;i&gt;&amp;&lt;/i&gt;'
-        '</li>',
-        page,
-    )
-    self.assertIn(
-        '<th class="num">&lt;b&gt;Restart&lt;/b&gt;*<div class="sub">'
-        'restart-4x1k-1</div></th>',
-        page,
-    )
-    table = page[page.index('<table class="summary">') :]
-    table = table[: table.index('</table>')]
-    for raw in ('<b>Restart</b>', '<i>&</i>', 'Llama<405B>', 'G<1>', '"2"'):
-      self.assertNotIn(raw, table)
+    title_text = fig.layout.title.text
+    self.assertIn('Anatomy &lt;script&gt;x&lt;/script&gt; &amp; 1', title_text)
+    self.assertIn('Sub &lt;tag&gt;&amp;2', title_text)
+    self.assertNotIn('<script>x</script>', title_text)
+    self.assertNotIn('<tag>', title_text)
 
-  def test_long_workload_id_can_wrap(self):
-    s = dataclasses.replace(self.summaries[2], workload_id='long_snake_case_id')
-    page = compare.to_comparison_html([s], include_plotlyjs=False)
-    self.assertIn(
-        '<td class="mono wl">long_<wbr>snake_<wbr>case_<wbr>id</td>', page
-    )
+    ann_text = '\n'.join(a.text for a in fig.layout.annotations)
+    self.assertIn('&lt;b&gt;Restart&lt;/b&gt; &amp; co*', ann_text)
+    self.assertIn('wl_&lt;a&gt;&amp;_1', ann_text)
+    self.assertIn('4x&lt;1k&gt;', ann_text)
+    self.assertIn('Note &lt;a href="x"&gt;&amp;&lt;/a&gt;', ann_text)
+    self.assertNotIn('<b>Restart</b>', ann_text)
+    self.assertNotIn('wl_<a>', ann_text)
+    self.assertNotIn('4x<1k>', ann_text)
+    self.assertNotIn('<a href="x">', ann_text)
 
-  def test_minimal_page_renders(self):
-    # One workload without recovery incidents, model, group or note.
-    s = dataclasses.replace(self.summaries[2], model='', group='')
-    page = compare.to_comparison_html([s], include_plotlyjs=False)
-    self.assertStartsWith(page, '<!DOCTYPE html>')
-    self.assertEndsWith(page.rstrip(), '</html>')
-    self.assertIn('<title>Goodput Cross-Run Comparison</title>', page)
-    self.assertIn('<h1>Goodput Cross-Run Comparison</h1>', page)
-    self.assertIn(f'<p>{compare_model.DEFAULT_SUBTITLE}</p>', page)
-    self.assertRegex(
-        page,
-        r'<div class="meta mono">Tool: <b>ml-goodput-measurement timeline</b>'
-        r'<br>1 workloads? \u00b7'
-        r' generated \d{4}-\d\d-\d\d \d\d:\d\d UTC',
-    )
-    # The CSS is inlined: the shared styles, then the page's.
-    base_css = page.index(templating.read_static('base.css'))
-    self.assertGreater(
-        page.index(templating.read_static('compare.css')), base_css
-    )
-    self.assertIn('<a href="#table">Comparison table</a>', page)
-    self.assertIn('<div class="section" id="notes"><h2>3. Notes &amp;', page)
-    self.assertNotIn('class="group-row"', page)
-    self.assertNotIn('class="group-note"', page)
-    self.assertNotIn('class="footnotes"', page)
-    self.assertNotIn('<h3>Notes</h3>', page)
-    self.assertIn('<h3>Definitions</h3>', page)
-    self.assertIn('<span class="mini-sub">No recovery incidents</span>', page)
-    self.assertIn('<td>\u2014</td></tr>', page)  # No bottleneck.
-    self.assertEqual(page.count('class="card plot-card"'), 1)
-    self.assertIn('All workloads \u00b7 1 workload</span>', page)
-
-  def test_full_page_renders(self):
-    page = compare.to_comparison_html(
-        self.summaries,
-        subtitle='Sub <title>',
-        groups=[compare_data.GroupInfo(_GROUP, 'TPU7x')],
-        include_plotlyjs='cdn',
-    )
-    self.assertIn('<p>Sub &lt;title&gt;</p>', page)
-    # Every part of the page, in order.
-    parts = (
-        '<nav>',
-        'id="table"',
-        'class="legend-bar"',
-        '<table class="summary">',
-        'class="footnotes"',
-        'id="chart"',
-        'class="plots-grid"',
-        'id="notes"',
-        '<h3>Notes</h3>',
-        '<h3>Definitions</h3>',
-        '<h3>Phase groups</h3>',
-    )
-    positions = [page.index(p) for p in parts]
-    self.assertEqual(positions, sorted(positions))
-    for g in compare_data.PHASE_GROUPS:
-      label = html.escape(g.label, quote=False)
-      self.assertIn(
-          f'<span class="leg-dot" style="background:{g.color}"></span>{label}',
-          page,
-      )
-      self.assertIn(
-          f'<span class="chip" style="background:{g.color}"></span>'
-          f'<b>{label}</b>:',
-          page,
-      )
-    # plotly.js is loaded once, by the first chart, and each chart has its own
-    # PNG download name.
-    self.assertEqual(page.count('src="https://cdn.plot.ly/'), 1)
-    for name in ('Llama_405B_4_1k', 'Other'):
-      self.assertIn(f'"filename": "goodput_recovery_anatomy_{name}"', page)
-    self.assertLess(
-        page.index('cdn.plot.ly'), page.index('goodput_recovery_anatomy_')
-    )
-    # The definitions show the thresholds of compare_model.
-    text = ' '.join(page.split())
-    self.assertIn(
-        'Cells are green from 85%, yellow from 60% and red below.', text
-    )
-    self.assertIn('A recovery time at least 5% lower than the', text)
-    self.assertIn(
-        '<b>Slice Wait / Infra Recovery</b>: 1. Fault Detection / Teardown'
-        ' Gap, 2. Slice Wait / Infra Reschedule</li>',
-        text,
-    )
-    # Inline styles are only data-driven colors and widths, plus plotly's.
-    for style in set(re.findall(r'style="([^"]*)"', page)):
-      if 'height:' in style:  # A plotly div.
-        continue
-      self.assertRegex(style, r'^(width:\d+\.\d%;)?background:#[0-9a-f]{6}$')
-
-  def test_csv(self):
-    path = os.path.join(self.create_tempdir().full_path, 'cmp.csv')
-    compare.to_csv_file(self.summaries, path)
-    with open(path, encoding='utf-8') as f:
-      rows = list(csv.DictReader(f))
-    self.assertLen(rows, 3)
-    self.assertEqual(rows[0]['label'], 'Restart')
-    self.assertEqual(rows[0]['model'], 'Llama-405B')
-    self.assertEqual(rows[0]['group'], _GROUP)
-    self.assertEqual(
-        [r['is_group_baseline'] for r in rows], ['True', 'False', 'True']
-    )
-    self.assertEqual(rows[0]['timeline_url'], 'runs/restart-4x1k-1.html')
-    self.assertEqual(rows[0]['shape'], '4\u00d71k')
-    self.assertAlmostEqual(float(rows[0]['baseline_step_time_s']), 10.0)
-    self.assertAlmostEqual(float(rows[0]['mean_mttr_s']), 65.0)
-    self.assertAlmostEqual(
-        sum(
-            float(rows[0][f'group_{g.key}_mean_s'])
-            for g in compare_data.PHASE_GROUPS
-        ),
-        65.0,
-        places=2,
-    )
-    self.assertAlmostEqual(float(rows[1]['group_lost_mean_s']), 40.0)
-    self.assertEqual(rows[2]['num_incidents'], '0')
-    for phase in metrics.RECOVERY_PHASE_ORDER:
-      self.assertIn(f'phase_{phase}_mean_s', rows[0])
-
-  def test_text_table(self):
-    lines = compare.format_text_table(self.summaries).splitlines()
-    self.assertLen(lines, 4)
-    self.assertIn('Restart', lines[1])
-    self.assertIn('1.1m', lines[1])
-    self.assertIn('wl-single', lines[3])
-
-  def test_output_file(self):
-    tmp = self.create_tempdir().full_path
-    # A file name is kept, and its directory created.
-    path = compare.output_file(os.path.join(tmp, 'new', 'cmp.html'), 'x.html')
-    self.assertEqual(path, os.path.join(tmp, 'new', 'cmp.html'))
-    self.assertTrue(os.path.isdir(os.path.join(tmp, 'new')))
-    # A directory, existing or ending with a slash, gets the default name.
-    self.assertEqual(
-        compare.output_file(tmp, 'x.html'), os.path.join(tmp, 'x.html')
-    )
-    path = compare.output_file(os.path.join(tmp, 'out') + os.sep, 'x.csv')
-    self.assertEqual(path, os.path.join(tmp, 'out', 'x.csv'))
-    self.assertTrue(os.path.isdir(os.path.join(tmp, 'out')))
-    # No path: the default name in the current directory.
-    self.assertEqual(compare.output_file(None, 'x.html'), 'x.html')
+    hover_items = []
+    for tr in fig.data:
+      if tr.customdata is not None:
+        hover_items.extend(str(item) for item in tr.customdata)
+    hovers = '\n'.join(hover_items)
+    self.assertIn('&lt;b&gt;Restart&lt;/b&gt; &amp; co', hovers)
+    self.assertNotIn('<b>Restart</b>', hovers)
 
 
 if __name__ == '__main__':

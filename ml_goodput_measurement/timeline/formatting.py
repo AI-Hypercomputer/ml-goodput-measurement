@@ -15,7 +15,8 @@
 """Text formatting shared by the timeline and comparison pages."""
 
 import datetime
-from typing import Optional, Sequence
+import html
+from typing import Any, Optional, Sequence
 
 
 def to_dt(unix: float) -> datetime.datetime:
@@ -51,6 +52,22 @@ def fmt_goodput_pct(pct: Optional[float]) -> str:
 
 
 _NOTE_MARKERS = ('*', '\u2020', '\u2021', '\u00a7', '\u00b6')
+
+
+def escape_plotly_html(text: Any) -> str:
+  """Escapes text for Plotly pseudo-HTML (titles, hovers, annotations).
+
+  Plotly parses a subset of HTML tags (such as <a>, <b>, <span>) in text
+  fields. Uses quote=False because interpolated values sit in element bodies
+  rather than HTML attributes, keeping quotes and apostrophes readable.
+
+  Args:
+    text: Plain-text value to embed in Plotly HTML.
+
+  Returns:
+    Text with '&', '<', and '>' escaped as HTML entities.
+  """
+  return html.escape(str(text), quote=False)
 
 
 def note_markers(notes: Sequence[str]) -> list[str]:

@@ -14,8 +14,7 @@
 
 """Plotly figure of the cross-run comparison page: the recovery anatomy."""
 
-import html
-from typing import Any, Sequence
+from typing import Sequence
 
 from cloud_goodput.ml_goodput_measurement.timeline import compare_data
 from cloud_goodput.ml_goodput_measurement.timeline import formatting
@@ -40,10 +39,6 @@ def _pick_unit(max_seconds: float) -> tuple[str, float, str]:
   if max_seconds < 3 * 3600:
     return 'm', 60.0, 'minutes'
   return 'h', 3600.0, 'hours'
-
-
-def _esc(text: Any) -> str:
-  return html.escape(str(text), quote=False)
 
 
 _HOVER_MUTED = '<span style="color:#cbd5e1">'
@@ -72,8 +67,8 @@ def _group_hover(
   mean_s = summary.group_mean_s(group)
   mttr_s = summary.mean_mttr_s
   lines = [
-      f'<b>{_esc(group.label)}</b>',
-      f'{_HOVER_MUTED}{_esc(summary.label)}</span>',
+      f'<b>{formatting.escape_plotly_html(group.label)}</b>',
+      f'{_HOVER_MUTED}{formatting.escape_plotly_html(summary.label)}</span>',
       (
           f'Mean per incident: <b>{formatting.fmt_duration(mean_s)}</b>'
           f' ({mean_s:.1f}s) \u2022'
@@ -86,8 +81,9 @@ def _group_hover(
     phase_mean_s = float(stats.get('mean', 0.0))
     pct = phase_mean_s / mttr_s * 100.0 if mttr_s > 0 else 0.0
     line = (
-        f'{_HOVER_MUTED}{_esc(metrics.RECOVERY_PHASE_LABELS[phase])}:</span>'
-        f' {formatting.fmt_duration(phase_mean_s)} ({pct:.1f}%)'
+        f'{_HOVER_MUTED}'
+        f'{formatting.escape_plotly_html(metrics.RECOVERY_PHASE_LABELS[phase])}'
+        f':</span> {formatting.fmt_duration(phase_mean_s)} ({pct:.1f}%)'
     )
     if summary.num_incidents > 1 and phase_mean_s > 0:
       line += (
@@ -114,9 +110,11 @@ def _group_hover(
 
 
 def _row_label(title: str, subline_parts: Sequence[str]) -> str:
-  subline = ' \u00b7 '.join(_esc(p) for p in subline_parts if p)
+  subline = ' \u00b7 '.join(
+      formatting.escape_plotly_html(p) for p in subline_parts if p
+  )
   return (
-      f'<b>{_esc(title)}</b><br>'
+      f'<b>{formatting.escape_plotly_html(title)}</b><br>'
       f'<span style="font-size:11px;color:#64748b">{subline}</span>'
   )
 
@@ -340,7 +338,10 @@ def build_comparison_figure(
             yref='paper',
             y=0,
             yshift=-14 - 18 * k,
-            text=f'<span style="color:#64748b">{_esc(note)}</span>',
+            text=(
+                '<span style="color:#64748b">'
+                f'{formatting.escape_plotly_html(note)}</span>'
+            ),
             xanchor='left',
             yanchor='top',
             showarrow=False,
@@ -348,11 +349,12 @@ def build_comparison_figure(
         )
     )
 
-  title_text = f'<b>{_esc(title or f"Recovery anatomy across {n} runs")}</b>'
+  raw_title = title or f'Recovery anatomy across {n} runs'
+  title_text = f'<b>{formatting.escape_plotly_html(raw_title)}</b>'
   if subtitle:
     title_text += (
         '<br><span style="font-size:13px;color:#64748b;font-weight:normal">'
-        f'{_esc(subtitle)}</span>'
+        f'{formatting.escape_plotly_html(subtitle)}</span>'
     )
   x_max = max_mttr / divisor * 1.14 if max_mttr > 0 else 1.0
   hidden_axis = dict(

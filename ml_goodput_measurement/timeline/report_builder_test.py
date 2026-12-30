@@ -225,6 +225,22 @@ class BuildTimelineReportTest(absltest.TestCase):
     self.assertIsNone(summary.recovery)
     self.assertLen(report.runs, 1)
 
+  def test_goodput_failure_keeps_other_metrics(self):
+    segments = _segments(_NO_DISRUPTION_ENTRIES)
+    with mock.patch.object(
+        metrics, 'calculate_goodput_metrics', side_effect=KeyError('directory')
+    ):
+      report = report_builder.build_timeline_report(
+          segments, 'wl', entries=_NO_DISRUPTION_ENTRIES
+      )
+    self.assertEqual(
+        report.warnings,
+        (report_model.MetricWarning('Goodput', "KeyError: 'directory'"),),
+    )
+    self.assertIsNone(report.summary.goodput)
+    self.assertEqual(report.summary.recovery.num_incidents, 0)
+    self.assertIsNotNone(report.summary.mtbi_s)
+
   def test_recovery_failure_keeps_other_metrics(self):
     segments = _segments(_RECOVERY_ENTRIES)
     with _mock_goodput(), mock.patch.object(

@@ -4,6 +4,7 @@ import dataclasses
 import datetime
 import enum
 import logging
+import math
 from typing import Any, Optional, TypedDict, Union
 
 import numpy as np
@@ -14,6 +15,8 @@ from urllib3.util import retry
 
 Retry = retry.Retry
 _TIMESTAMP_SUFFIXES = ('_time', '_timestamp', '_at')
+_MIN_POSIX_TIMESTAMP = -62135596800.0  # 0001-01-01T00:00:00Z
+_MAX_POSIX_TIMESTAMP = 253402300799.0  # 9999-12-31T23:59:59Z
 _METADATA_SERVER_URL = 'http://metadata.google.internal/computeMetadata/v1/'
 _METADATA_HEADERS = {'Metadata-Flavor': 'Google'}
 
@@ -352,7 +355,8 @@ def get_timestamp_from_log_entry(
   Matches keys ending with `_time`, `_timestamp`, or `_at`
   (`_TIMESTAMP_SUFFIXES`)
   to structurally exclude duration fields (such as `*_duration_secs` or
-  `time_between_consecutive_saves_sec`) and ignores `None` or boolean values.
+  `time_between_consecutive_saves_sec`) and ignores `None`, boolean, non-finite,
+  or out-of-range values.
 
   Args:
     entry: Dictionary payload of a Cloud Logging entry.
@@ -361,24 +365,57 @@ def get_timestamp_from_log_entry(
     The earliest UTC datetime found in the entry, or None if no valid timestamp
     field exists.
   """
-  # Only consider numeric (non-boolean) values for keys with timestamp suffixes.
-  valid_timestamps = [
-      float(entry_value)
-      for entry_label, entry_value in entry.items()
-      if entry_label.endswith(_TIMESTAMP_SUFFIXES)
-      and isinstance(entry_value, (int, float))
-      and not isinstance(entry_value, bool)
-  ]
-  if valid_timestamps:
+  ts = _get_timestamp_float_from_log_entry(entry)
+  if ts is None:
+    return None
+  try:
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc)
+  except (ValueError, TypeError, OverflowError):
+    return None
+
+
+def _to_valid_posix_float(value: Any) -> Optional[float]:
+  """Converts a numeric non-bool timestamp into a valid UTC POSIX float."""
+  if isinstance(value, (int, float)) and not isinstance(value, bool):
     try:
-      # When an entry contains multiple phase timestamps (e.g., checkpoint save
-      # sub-operations), return the earliest timestamp representing event start.
-      return datetime.datetime.fromtimestamp(
-          min(valid_timestamps), datetime.timezone.utc
-      )
-    except (ValueError, TypeError, OverflowError):
-      pass
+      ts = float(value)
+    except OverflowError:
+      return None
+    if math.isfinite(ts) and _MIN_POSIX_TIMESTAMP <= ts <= _MAX_POSIX_TIMESTAMP:
+      return ts
   return None
+
+
+def _get_timestamp_float_from_log_entry(
+    entry: dict[str, Any],
+) -> Optional[float]:
+  """Extracts the earliest valid POSIX timestamp as a float without datetime."""
+  # Fast path for the 3 dominant payload shapes (~98% of timeline entries),
+  # only when no other timestamp key can be present in the dict.
+  n_keys = len(entry)
+  if n_keys <= 3:
+    if 'step_start_time' in entry and (
+        n_keys == 1
+        or (n_keys == 2 and ('job_name' in entry or 'step_count' in entry))
+        or (n_keys == 3 and 'job_name' in entry and 'step_count' in entry)
+    ):
+      return _to_valid_posix_float(entry['step_start_time'])
+    if 'data_loading_start_time' in entry and (
+        n_keys == 1 or (n_keys == 2 and 'job_name' in entry)
+    ):
+      return _to_valid_posix_float(entry['data_loading_start_time'])
+    if 'data_loading_end_time' in entry and (
+        n_keys == 1 or (n_keys == 2 and 'job_name' in entry)
+    ):
+      return _to_valid_posix_float(entry['data_loading_end_time'])
+
+  earliest: Optional[float] = None
+  for entry_label, entry_value in entry.items():
+    if entry_label.endswith(_TIMESTAMP_SUFFIXES):
+      ts = _to_valid_posix_float(entry_value)
+      if ts is not None and (earliest is None or ts < earliest):
+        earliest = ts
+  return earliest
 
 
 def sort_chronologically(entries: list[Any]) -> list[Any]:
@@ -399,15 +436,22 @@ def sort_chronologically(entries: list[Any]) -> list[Any]:
   Returns:
     The same entries in chronological order.
   """
-  keys = []
-  previous_key = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+  keys: list[float] = []
+  previous_key = float('-inf')
+  in_order = True
   for entry in entries:
     timestamp = (
-        get_timestamp_from_log_entry(entry) if isinstance(entry, dict) else None
+        _get_timestamp_float_from_log_entry(entry)
+        if isinstance(entry, dict)
+        else None
     )
     if timestamp is not None:
+      if timestamp < previous_key:
+        in_order = False
       previous_key = timestamp
     keys.append(previous_key)
+  if in_order:
+    return list(entries)
   return [
       entry for _, entry in sorted(zip(keys, entries), key=lambda pair: pair[0])
   ]

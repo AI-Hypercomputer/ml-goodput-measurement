@@ -66,6 +66,7 @@ class GoodputCache:
     self._job_end_time = None
     self._step_info = None
     self._goodput_info = None
+    self._write_generation = 0
 
     self._gcs_bucket_name = None
     self._gcs_timeline_blob_name = None
@@ -110,14 +111,13 @@ class GoodputCache:
         blob = bucket.blob(self._gcs_timeline_blob_name)
         if blob.exists():
           blob.download_to_filename(self._local_timeline_path)
-          self._initialize_times_from_file()
+          self._write_generation += 1
 
       # Restore metadata file (cursor)
       if self._gcs_metadata_blob_name:
         blob = bucket.blob(self._gcs_metadata_blob_name)
         if blob.exists():
           blob.download_to_filename(self._local_metadata_path)
-          self._initialize_metadata_from_file()
     except Exception as e:  # pylint: disable=broad-exception-caught
       # Log warning but don't fail, we can start with empty cache
       print(f'Warning: Failed to restore cache from GCS: {e}')
@@ -129,6 +129,8 @@ class GoodputCache:
     try:
       with open(self._local_timeline_path, 'r') as f:
         for line in f:
+          if _JOB_START_TIME not in line and _JOB_END_TIME not in line:
+            continue
           if line.strip():
             entry = json.loads(line)
             if self._job_start_time is None and _JOB_START_TIME in entry:
@@ -195,6 +197,7 @@ class GoodputCache:
       with open(self._local_timeline_path, 'a') as f:
         for entry in entries:
           f.write(json.dumps(entry) + '\n')
+      self._write_generation += 1
       self._update_times_from_new_entries(entries)
     for insert_id, timestamp in entry_ids or []:
       self._recent_entry_ids[insert_id] = timestamp
@@ -266,15 +269,29 @@ class GoodputCache:
     """Updates the last computed Goodput information."""
     self._goodput_info = goodput_info
 
+  @property
+  def write_generation(self) -> int:
+    """Monotonic counter incremented whenever cached timeline entries change."""
+    return self._write_generation
+
   def get_cached_entries(self) -> list[Any]:
     """Loads all entries from disk into memory, in chronological order."""
     entries = []
     if os.path.exists(self._local_timeline_path):
       try:
-        with open(self._local_timeline_path, 'r') as f:
-          for line in f:
-            if line.strip():
-              entries.append(json.loads(line))
+        with open(self._local_timeline_path, 'r', encoding='utf-8') as f:
+          payload = '[' + ','.join(line for line in f if line.strip()) + ']'
+        if payload != '[]':
+          try:
+            entries = json.loads(payload)
+            # Release the concatenated JSON buffer before sorting entries.
+            del payload
+          except json.JSONDecodeError:
+            del payload
+            with open(self._local_timeline_path, 'r', encoding='utf-8') as f:
+              for line in f:
+                if line.strip():
+                  entries.append(json.loads(line))
       except Exception as e:  # pylint: disable=broad-exception-caught
         print(f'Error reading timeline file: {e}')
     return goodput_utils.sort_chronologically(entries)
@@ -286,6 +303,8 @@ class GoodputCache:
       try:
         with open(self._local_timeline_path, 'r') as f:
           for line in f:
+            if _STEP_START_TIME not in line:
+              continue
             if line.strip():
               entry = json.loads(line)
               if _STEP_START_TIME in entry:
@@ -371,6 +390,7 @@ class GoodputCache:
     self._job_start_time = None
     self._job_end_time = None
     self._step_info = None
+    self._write_generation += 1
 
   def is_cache_empty(self) -> bool:
     """Checks if the cache is empty."""

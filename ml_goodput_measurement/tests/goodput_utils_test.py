@@ -141,6 +141,56 @@ class GoodputUtilsTest(absltest.TestCase):
         goodput_utils.compute_ideal_step_time(steps, min_step_time=0.0), 1.7
     )
 
+  def test_sort_chronologically_fast_path_and_edge_cases(self):
+    """Validates float-key sorting, already-sorted fast path, and edge cases."""
+    ordered = [
+        {'job_name': 'j', 'data_loading_start_time': 10.0},
+        {'job_name': 'j', 'data_loading_end_time': 10.5},
+        {'job_name': 'j', 'step_count': 1, 'step_start_time': 11.0},
+        {'no_timestamp': True},
+        {'job_name': 'j', 'step_count': 2, 'step_start_time': 12.0},
+    ]
+    sorted_ordered = goodput_utils.sort_chronologically(ordered)
+    self.assertEqual(sorted_ordered, ordered)
+    self.assertIsNot(sorted_ordered, ordered)
+
+    out_of_order = [
+        {'job_name': 'j', 'step_count': 2, 'step_start_time': 20.0},
+        {'no_timestamp': 'sticks_to_step_2'},
+        {'job_name': 'j', 'step_count': 1, 'step_start_time': 10.0},
+        # Multi-timestamp entry must still pick earliest valid key (5.0).
+        {'step_start_time': 30.0, 'job_start_time': 5.0},
+        # Invalid / bool / NaN / out-of-range / overflowing int must be ignored.
+        {'step_start_time': True},
+        {'step_start_time': float('nan')},
+        {'step_start_time': 1e20},
+        {'step_start_time': 10**400},
+    ]
+    self.assertEqual(
+        goodput_utils.sort_chronologically(out_of_order),
+        [
+            out_of_order[3],
+            out_of_order[4],
+            out_of_order[5],
+            out_of_order[6],
+            out_of_order[7],
+            out_of_order[2],
+            out_of_order[0],
+            out_of_order[1],
+        ],
+    )
+    # get_timestamp_from_log_entry must agree on mixed invalid + valid fields
+    # and overflowing integers.
+    self.assertEqual(
+        goodput_utils.get_timestamp_from_log_entry(
+            {'a_time': float('nan'), 'b_time': 100.0}
+        ),
+        goodput_utils.get_timestamp_from_log_entry({'b_time': 100.0}),
+    )
+    self.assertIsNone(
+        goodput_utils.get_timestamp_from_log_entry({'step_start_time': 10**400})
+    )
+
 
 if __name__ == '__main__':
   absltest.main()

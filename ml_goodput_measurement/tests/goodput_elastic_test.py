@@ -2,6 +2,7 @@
 
 import datetime
 from typing import Optional
+from unittest import mock
 
 from cloud_goodput.ml_goodput_measurement.src import goodput_elastic
 from cloud_goodput.ml_goodput_measurement.src import goodput_utils
@@ -554,6 +555,152 @@ class ElasticGoodputCalculatorTest(googletest.TestCase):
         15.0,
         delta=0.1,
     )
+
+  def test_single_cached_entries_read_per_monitoring_cycle(self):
+    """Elastic goodput + details cycle reads once and invalidates on updates."""
+    t0 = datetime.datetime(2026, 5, 28, 0, 0, 0, tzinfo=datetime.timezone.utc)
+    self.goodput_recorder.record_job_start_time(t0)
+    self.goodput_recorder.record_elastic_slice_counts(2, 4, 4, t0)
+    self.goodput_recorder.record_step_start_time(
+        0, t0 + datetime.timedelta(seconds=2)
+    )
+    self.goodput_recorder.record_step_start_time(
+        1, t0 + datetime.timedelta(seconds=4)
+    )
+    self.goodput_recorder.record_step_start_time(
+        2, t0 + datetime.timedelta(seconds=6)
+    )
+
+    cache = self.goodput_calculator._goodput_cache
+    with mock.patch.object(
+        cache, 'get_cached_entries', wraps=cache.get_cached_entries
+    ) as spy_get:
+      # Cycle 1: reads timeline file once across goodput + details.
+      self.goodput_calculator.get_job_goodput(include_badput_breakdown=True)
+      details = self.goodput_calculator.get_job_goodput_details()
+      self.assertEqual(spy_get.call_count, 1)
+      self.assertAlmostEqual(details['stepping_slice_efficiency'], 0.50)
+      self.assertAlmostEqual(details['available_slice_efficiency'], 1.00)
+
+      # Cycle 2 (no new entries): reuses cached slice records with zero reads.
+      self.goodput_calculator.get_job_goodput(include_badput_breakdown=True)
+      details_quiet = self.goodput_calculator.get_job_goodput_details()
+      self.assertEqual(spy_get.call_count, 1)
+      self.assertAlmostEqual(details_quiet['stepping_slice_efficiency'], 0.50)
+
+      # Cycle 3 (new slice counts + job end): invalidates and recomputes.
+      self.goodput_recorder.record_elastic_slice_counts(
+          4, 4, 4, t0 + datetime.timedelta(seconds=4)
+      )
+      self.goodput_recorder.record_job_end_time(
+          t0 + datetime.timedelta(seconds=8)
+      )
+      self.goodput_calculator.get_job_goodput(include_badput_breakdown=True)
+      details_updated = self.goodput_calculator.get_job_goodput_details()
+      self.assertEqual(spy_get.call_count, 2)
+      self.assertAlmostEqual(details_updated['stepping_slice_efficiency'], 0.75)
+      self.assertAlmostEqual(
+          details_updated['available_slice_efficiency'], 1.00
+      )
+
+      # Clearing cache must invalidate cached slice records.
+      cache.clear_cache()
+      details_cleared = self.goodput_calculator.get_job_goodput_details()
+      self.assertNotIn('stepping_slice_efficiency', details_cleared)
+
+  def test_stale_cycle_snapshot_does_not_overwrite_newer_generation(self):
+    """A concurrent cache mutation prevents caching a stale slice snapshot."""
+    t0 = datetime.datetime(2026, 5, 28, 0, 0, 0, tzinfo=datetime.timezone.utc)
+    self.goodput_recorder.record_job_start_time(t0)
+    self.goodput_recorder.record_elastic_slice_counts(2, 4, 4, t0)
+    self.goodput_recorder.record_step_start_time(
+        0, t0 + datetime.timedelta(seconds=2)
+    )
+    self.goodput_recorder.record_step_start_time(
+        1, t0 + datetime.timedelta(seconds=4)
+    )
+    self.goodput_recorder.record_job_end_time(
+        t0 + datetime.timedelta(seconds=4)
+    )
+
+    calc = self.goodput_calculator
+    cache = calc._goodput_cache
+    orig_extract = calc._extract_slice_count_entries
+    bumped = False
+
+    def extract_with_concurrent_write(entries):
+      nonlocal bumped
+      result = orig_extract(entries)
+      if not bumped:
+        bumped = True
+        cache.update_cached_entries(
+            [
+                {
+                    'job_name': self.job_name,
+                    'active_slices': 4,
+                    'total_slices': 4,
+                    'available_slices': 4,
+                    'elastic_slice_counts_timestamp': (
+                        t0 + datetime.timedelta(seconds=2)
+                    ).timestamp(),
+                },
+            ],
+            (t0 + datetime.timedelta(seconds=4), 'concurrent-id'),
+        )
+      return result
+
+    with mock.patch.object(
+        calc,
+        '_extract_slice_count_entries',
+        side_effect=extract_with_concurrent_write,
+    ):
+      calc.get_job_goodput(include_badput_breakdown=True)
+
+    # Stale snapshot must not have been tagged with the newer write_generation.
+    self.assertNotEqual(calc._cached_slice_records_gen, cache.write_generation)
+    details = calc.get_job_goodput_details()
+    self.assertAlmostEqual(details['stepping_slice_efficiency'], 0.75)
+
+  def test_transient_empty_read_does_not_poison_slice_cache(self):
+    """A transient empty read must not cache [] for the current generation."""
+    t0 = datetime.datetime(2026, 5, 28, 0, 0, 0, tzinfo=datetime.timezone.utc)
+    self.goodput_recorder.record_job_start_time(t0)
+    self.goodput_recorder.record_elastic_slice_counts(2, 4, 4, t0)
+    self.goodput_recorder.record_step_start_time(
+        0, t0 + datetime.timedelta(seconds=2)
+    )
+    self.goodput_recorder.record_step_start_time(
+        1, t0 + datetime.timedelta(seconds=4)
+    )
+    self.goodput_recorder.record_job_end_time(
+        t0 + datetime.timedelta(seconds=4)
+    )
+
+    calc = self.goodput_calculator
+    cache = calc._goodput_cache
+    calc._fetch_new_entries(t0 + datetime.timedelta(seconds=4))
+    calc._goodput_cache.update_goodput_info(
+        goodput_utils.GoodputInfo(
+            total_productive_time=2.0,
+            total_elapsed_time=4.0,
+            total_unproductive_time={},
+            max_productive_step=1,
+            last_recorded_step=1,
+            last_updated_timestamp=t0 + datetime.timedelta(seconds=4),
+            number_of_disruptions=0,
+        )
+    )
+
+    # Simulate a transient read failure where get_cached_entries() returns [].
+    with mock.patch.object(cache, 'get_cached_entries', return_value=[]):
+      details_failed = calc.get_job_goodput_details()
+    self.assertNotIn('stepping_slice_efficiency', details_failed)
+    self.assertNotEqual(calc._cached_slice_records_gen, cache.write_generation)
+
+    # Once the transient error clears, the next details call recovers.
+    details_recovered = calc.get_job_goodput_details()
+    self.assertAlmostEqual(details_recovered['stepping_slice_efficiency'], 0.50)
+    self.assertAlmostEqual(details_recovered['available_slice_efficiency'], 1.00)
 
 
 if __name__ == '__main__':

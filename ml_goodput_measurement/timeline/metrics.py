@@ -25,13 +25,21 @@ from cloud_goodput.ml_goodput_measurement.src import goodput_utils
 from cloud_goodput.ml_goodput_measurement.timeline import event_parser
 from cloud_goodput.ml_goodput_measurement.timeline import step_times
 from cloud_goodput.ml_goodput_measurement.timeline.builder import Segment
+from cloud_goodput.ml_goodput_measurement.timeline.constants import log_keys
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 from cloud_goodput.ml_goodput_measurement.timeline.events import EventType
 import pandas as pd
 
 # Alias for convenience
 UnproductiveTimeDict = goodput.UnproductiveTimeDict
 
-_STARTUP_COMPILATION_WINDOW = 3
+# Recovery-window and run-boundary padding (seconds).
+_RECOVERY_WINDOW_PAD_S: float = 5.0
+_STEP_BOUNDARY_PAD_S: float = 1.0
+# Fallback per-step estimate when inferring rollback lost progress without a
+# known baseline step time.
+_UNKNOWN_BASELINE_STEP_FALLBACK_S: float = 1.0
 
 
 class MockCloudLogger:
@@ -141,14 +149,17 @@ def _as_utc(t: datetime.datetime) -> datetime.datetime:
 
 
 def _is_elastic_workload(entries: list[dict[str, Any]]) -> bool:
+  """Returns whether `entries` contain any elastic recovery events."""
   for e in entries:
-    if 'elastic_wait_start_time' in e or 'elastic_reinit_start_time' in e:
+    if (
+        log_keys.ELASTIC_WAIT_START in e
+        or log_keys.ELASTIC_REINIT_START in e
+    ):
       return True
-    if 'custom_badput_event_type' in e and e['custom_badput_event_type'] in [
-        'elastic_scale_up',
-        'elastic_slice_down',
-        'elastic_reinitialization',
-    ]:
+    if (
+        log_keys.CUSTOM_TYPE in e
+        and e[log_keys.CUSTOM_TYPE] in log_keys.ELASTIC_CUSTOM_TYPES
+    ):
       return True
   return False
 
@@ -166,94 +177,83 @@ def _reconstruct_from_dataframe(df: pd.DataFrame) -> list[dict[str, Any]]:
 
     entry = {}
     if event_type == 'GOODPUT_JOB_START':
-      entry['job_start_time'] = ts_sec
+      entry[log_keys.JOB_START] = ts_sec
     elif event_type == 'GOODPUT_JOB_END':
-      entry['job_end_time'] = ts_sec
+      entry[log_keys.JOB_END] = ts_sec
     elif event_type == 'GOODPUT_JOB_DISRUPTION':
-      entry['job_disruption_time'] = ts_sec
+      entry[log_keys.JOB_DISRUPTION] = ts_sec
     elif event_type == 'GOODPUT_STEP_START':
       # Need both start time and step count
       if 'step' in row and pd.notna(row['step']):
-        entry['step_start_time'] = ts_sec
-        entry['step_count'] = int(row['step'])
+        entry[log_keys.STEP_START] = ts_sec
+        entry[log_keys.STEP_COUNT] = int(row['step'])
     elif event_type == 'GOODPUT_TPU_INIT_START':
-      entry['tpu_init_start_time'] = ts_sec
+      entry[log_keys.TPU_INIT_START] = ts_sec
     elif event_type == 'GOODPUT_TPU_INIT_END':
-      entry['tpu_init_end_time'] = ts_sec
+      entry[log_keys.TPU_INIT_END] = ts_sec
     elif event_type == 'GOODPUT_TRAINING_PREP_START':
-      entry['training_prep_start_time'] = ts_sec
+      entry[log_keys.TRAINING_PREP_START] = ts_sec
     elif event_type == 'GOODPUT_TRAINING_PREP_END':
-      entry['training_prep_end_time'] = ts_sec
+      entry[log_keys.TRAINING_PREP_END] = ts_sec
     elif event_type == 'GOODPUT_DATA_ITERATOR_INIT_START':
-      entry['data_iterator_init_start_time'] = ts_sec
+      entry[log_keys.DATA_ITERATOR_INIT_START] = ts_sec
     elif event_type == 'GOODPUT_DATA_ITERATOR_INIT_END':
-      entry['data_iterator_init_end_time'] = ts_sec
+      entry[log_keys.DATA_ITERATOR_INIT_END] = ts_sec
     elif event_type == 'GOODPUT_COMPILATION_START':
-      entry['compilation_start_time'] = ts_sec
+      entry[log_keys.COMPILATION_START] = ts_sec
     elif event_type == 'GOODPUT_COMPILATION_END':
-      entry['compilation_end_time'] = ts_sec
+      entry[log_keys.COMPILATION_END] = ts_sec
     elif event_type == 'GOODPUT_DATA_LOADING_START':
-      entry['data_loading_start_time'] = ts_sec
+      entry[log_keys.DATA_LOADING_START] = ts_sec
     elif event_type == 'GOODPUT_DATA_LOADING_END':
-      entry['data_loading_end_time'] = ts_sec
+      entry[log_keys.DATA_LOADING_END] = ts_sec
     elif event_type == 'GOODPUT_CHECKPOINT_RESTORE_START':
       if 'goodput_duration_secs' in row and pd.notna(
           row['goodput_duration_secs']
       ):
-        entry['checkpoint_manager_start_time'] = ts_sec
-        entry['checkpoint_manager_duration_secs'] = row['goodput_duration_secs']
+        entry[log_keys.CKPT_RESTORE_START] = ts_sec
+        entry[log_keys.CKPT_RESTORE_DUR] = row['goodput_duration_secs']
       else:
-        entry['checkpoint_restore_start_time'] = ts_sec
+        entry[log_keys.EXPLICIT_CKPT_RESTORE_START] = ts_sec
     elif event_type == 'GOODPUT_CHECKPOINT_RESTORE_END':
-      entry['checkpoint_restore_end_time'] = ts_sec
+      entry[log_keys.EXPLICIT_CKPT_RESTORE_END] = ts_sec
     elif event_type == 'GOODPUT_CHECKPOINT_SAVE_START':
       # Need both start and duration
       if 'goodput_duration_secs' in row and pd.notna(
           row['goodput_duration_secs']
       ):
-        entry['checkpoint_manager_blocking_start_time'] = ts_sec
-        entry['checkpoint_manager_blocking_duration_secs'] = row[
-            'goodput_duration_secs'
-        ]
+        entry[log_keys.CKPT_SAVE_START] = ts_sec
+        entry[log_keys.CKPT_SAVE_DUR] = row['goodput_duration_secs']
     elif event_type == 'GOODPUT_ELASTIC_SCALE_UP_START':
-      entry['elastic_wait_start_time'] = ts_sec
-      entry['elastic_wait_event_type'] = 'elastic_scale_up'
+      entry[log_keys.ELASTIC_WAIT_START] = ts_sec
+      entry[log_keys.ELASTIC_WAIT_TYPE] = log_keys.ELASTIC_SCALE_UP_EVENT
     elif event_type == 'GOODPUT_ELASTIC_SCALE_UP_END':
-      entry['elastic_wait_end_time'] = ts_sec
-      entry['elastic_wait_event_type'] = 'elastic_scale_up'
+      entry[log_keys.ELASTIC_WAIT_END] = ts_sec
+      entry[log_keys.ELASTIC_WAIT_TYPE] = log_keys.ELASTIC_SCALE_UP_EVENT
     elif event_type == 'GOODPUT_ELASTIC_SLICE_DOWN_START':
-      entry['elastic_wait_start_time'] = ts_sec
-      entry['elastic_wait_event_type'] = 'elastic_slice_down'
+      entry[log_keys.ELASTIC_WAIT_START] = ts_sec
+      entry[log_keys.ELASTIC_WAIT_TYPE] = log_keys.ELASTIC_SLICE_DOWN_EVENT
     elif event_type == 'GOODPUT_ELASTIC_SLICE_DOWN_END':
-      entry['elastic_wait_end_time'] = ts_sec
-      entry['elastic_wait_event_type'] = 'elastic_slice_down'
+      entry[log_keys.ELASTIC_WAIT_END] = ts_sec
+      entry[log_keys.ELASTIC_WAIT_TYPE] = log_keys.ELASTIC_SLICE_DOWN_EVENT
     elif event_type == 'GOODPUT_ELASTIC_REINITIALIZATION_START':
-      entry['elastic_reinit_start_time'] = ts_sec
+      entry[log_keys.ELASTIC_REINIT_START] = ts_sec
     elif event_type == 'GOODPUT_ELASTIC_REINITIALIZATION_END':
-      entry['elastic_reinit_end_time'] = ts_sec
+      entry[log_keys.ELASTIC_REINIT_END] = ts_sec
     elif event_type == 'GOODPUT_CUSTOM_BADPUT_START':
       # Need both start and custom type
-      if 'custom_badput_event_type' in row and pd.notna(
-          row['custom_badput_event_type']
-      ):
-        entry['custom_badput_event_start_time'] = ts_sec
-        entry['custom_badput_event_type'] = row['custom_badput_event_type']
+      if log_keys.CUSTOM_TYPE in row and pd.notna(row[log_keys.CUSTOM_TYPE]):
+        entry[log_keys.CUSTOM_START] = ts_sec
+        entry[log_keys.CUSTOM_TYPE] = row[log_keys.CUSTOM_TYPE]
     elif event_type == 'GOODPUT_CUSTOM_BADPUT_END':
       # Need both end and custom type
-      if 'custom_badput_event_type' in row and pd.notna(
-          row['custom_badput_event_type']
-      ):
-        entry['custom_badput_event_end_time'] = ts_sec
-        entry['custom_badput_event_type'] = row['custom_badput_event_type']
+      if log_keys.CUSTOM_TYPE in row and pd.notna(row[log_keys.CUSTOM_TYPE]):
+        entry[log_keys.CUSTOM_END] = ts_sec
+        entry[log_keys.CUSTOM_TYPE] = row[log_keys.CUSTOM_TYPE]
 
     if entry:
       entries.append(entry)
   return entries
-
-
-# Suffixes of duration fields whose names contain 'time', e.g. the
-# time_between_consecutive_saves_sec field of checkpoint logs.
-_DURATION_SUFFIXES = ('_sec', '_secs', '_seconds')
 
 
 def _find_min_max_timestamps(
@@ -270,7 +270,7 @@ def _find_min_max_timestamps(
     for k, v in e.items():
       if (
           'time' in k
-          and not k.endswith(_DURATION_SUFFIXES)
+          and not k.endswith(log_keys.DURATION_FIELD_SUFFIXES)
           and isinstance(v, (int, float))
       ):
         if min_ts is None or v < min_ts:
@@ -296,15 +296,15 @@ def calculate_goodput_metrics(
   """Computes Goodput and Badput breakdown using cloud_goodput library."""
   raw_entries = to_raw_entries(entries)
 
-  has_start = any('job_start_time' in e for e in raw_entries)
-  has_end = any('job_end_time' in e for e in raw_entries)
+  has_start = any(log_keys.JOB_START in e for e in raw_entries)
+  has_end = any(log_keys.JOB_END in e for e in raw_entries)
 
   if (not has_start or not has_end) and raw_entries:
     min_ts, max_ts = _find_min_max_timestamps(raw_entries)
     if not has_start and min_ts is not None:
-      raw_entries.append({'job_start_time': min_ts})
+      raw_entries.append({log_keys.JOB_START: min_ts})
     if not has_end and max_ts is not None:
-      raw_entries.append({'job_end_time': max_ts})
+      raw_entries.append({log_keys.JOB_END: max_ts})
 
   mock_logger = MockCloudLogger(raw_entries)
   is_elastic = _is_elastic_workload(raw_entries)
@@ -368,33 +368,6 @@ def calculate_timeline_metrics(segments: list[Segment]) -> dict[str, float]:
       'mttr': mttr,
       'mtbi': mtbi,
   }
-
-
-RECOVERY_PHASE_ORDER = [
-    'fault_detection_teardown',
-    'slice_wait_reschedule',
-    'pathways_cluster_init',
-    'tpu_mesh_model_init',
-    'data_iterator_init',
-    'checkpoint_restore',
-    'aot_xla_compilation',
-    'first_batch_data_loading',
-    'jit_compile_overhead',
-    'lost_progress',
-]
-
-RECOVERY_PHASE_LABELS = {
-    'fault_detection_teardown': '1. Fault Detection / Teardown Gap',
-    'slice_wait_reschedule': '2. Slice Wait / Infra Reschedule',
-    'pathways_cluster_init': '3. Pathways Client & Cluster Barrier Init',
-    'tpu_mesh_model_init': '4. TPU Mesh & Model Init',
-    'data_iterator_init': '5. Data Pipeline (RemoteIterator) Init',
-    'checkpoint_restore': '6. Checkpoint / Snapshot Restore',
-    'aot_xla_compilation': '7. AOT XLA Compilation & JIT Lowering',
-    'first_batch_data_loading': '8. First Batch Data Loading',
-    'jit_compile_overhead': '9. JIT Compile Overhead',
-    'lost_progress': '10. Lost Progress (Repeated Steps, excl. JIT compile)',
-}
 
 
 @dataclasses.dataclass
@@ -507,8 +480,8 @@ def extract_recovery_incidents(
       continue
 
     downtime_s = t_resume - t_crash
-    w_pad_start = t_crash - 5.0
-    w_pad_end = t_resume + 5.0
+    w_pad_start = t_crash - _RECOVERY_WINDOW_PAD_S
+    w_pad_end = t_resume + _RECOVERY_WINDOW_PAD_S
 
     # Find sub-events inside this recovery window
     waits = [
@@ -615,7 +588,7 @@ def extract_recovery_incidents(
     # Phase 8: First Batch Data Loading
     dl_dur = _overlap_duration(dloads, t_crash, t_resume)
 
-    # Phase 9: JIT Compile Overhead across initial _STARTUP_COMPILATION_WINDOW
+    # Phase 9: JIT Compile Overhead across initial STARTUP_COMPILATION_WINDOW
     # steps after start/restart
     jit_segs_for_run = [
         s
@@ -625,7 +598,9 @@ def extract_recovery_incidents(
     steps_after = [
         (s_num, ts)
         for s_num, ts in parsed.steps
-        if t_resume - 1.0 <= ts <= curr_end + 1.0
+        if t_resume - _STEP_BOUNDARY_PAD_S
+        <= ts
+        <= curr_end + _STEP_BOUNDARY_PAD_S
     ]
     if jit_segs_for_run:
       jit_compile = sum(s.duration_s for s in jit_segs_for_run)
@@ -634,14 +609,14 @@ def extract_recovery_incidents(
       run_deltas = step_times.consecutive_step_deltas(steps_after)
       if run_deltas:
         run_baseline = step_times.lower_median([d.delta_s for d in run_deltas])
-        for d in run_deltas[:_STARTUP_COMPILATION_WINDOW]:
+        for d in run_deltas[: thresholds.STARTUP_COMPILATION_WINDOW]:
           # The smaller of the step's expected time and the run's lower
           # median, or the latter if the expected time is unknown.
           expected = baseline.expected_s(d.start, d.end)
           ref_baseline = (
               min(expected, run_baseline) if expected else run_baseline
           )
-          if d.delta_s > ref_baseline * 1.15:
+          if d.delta_s > ref_baseline * thresholds.SLOW_STEP_FACTOR:
             jit_compile += max(0.0, d.delta_s - ref_baseline)
 
     # Pre-TPU-init phases (Phases 1, 2, 3) inside [t_crash, t_tpu_start]
@@ -735,12 +710,16 @@ def extract_recovery_incidents(
     lost_progress_s = 0.0
     rolled_back_steps = 0
     all_steps_before = [
-        (s_num, ts) for s_num, ts in parsed.steps if ts <= t_crash + 1.0
+        (s_num, ts)
+        for s_num, ts in parsed.steps
+        if ts <= t_crash + _STEP_BOUNDARY_PAD_S
     ]
     steps_before = [
         (s_num, ts)
         for s_num, ts in parsed.steps
-        if prev_start - 1.0 <= ts <= t_crash + 1.0
+        if prev_start - _STEP_BOUNDARY_PAD_S
+        <= ts
+        <= t_crash + _STEP_BOUNDARY_PAD_S
     ]
     lost_segs = [
         s
@@ -764,7 +743,10 @@ def extract_recovery_incidents(
       jit_segs = [(s.start, s.end) for s in jit_segs_for_run]
       wasted_intervals = [(s.start, s.end) for s in wasted_segs]
       jit_in_wasted = _overlap_between_interval_lists(
-          wasted_intervals, jit_segs, t_resume - 1.0, curr_end + 1.0
+          wasted_intervals,
+          jit_segs,
+          t_resume - _STEP_BOUNDARY_PAD_S,
+          curr_end + _STEP_BOUNDARY_PAD_S,
       )
       lost_progress_s = max(0.0, wasted_total - jit_in_wasted)
     elif all_steps_before and steps_after:
@@ -779,7 +761,9 @@ def extract_recovery_incidents(
           lost_progress_s = max(0.0, t_crash - rollback_matches[0])
         else:
           # Unknown baseline: assume 1s per step.
-          lost_progress_s = rolled_back_steps * (baseline_step_time or 1.0)
+          lost_progress_s = rolled_back_steps * (
+              baseline_step_time or _UNKNOWN_BASELINE_STEP_FALLBACK_S
+          )
 
     # Total Time to Recover (MTTR) includes Pre-Step Downtime + JIT Compile
     # Overhead + Lost Progress
@@ -823,7 +807,7 @@ def extract_recovery_incidents(
   mean_lost = sum(lost) / len(lost)
 
   phase_stats: dict[str, dict[str, float]] = {}
-  for key in RECOVERY_PHASE_ORDER:
+  for key in phases.RECOVERY_PHASE_ORDER:
     vals = [inc.phases.get(key, 0.0) for inc in incidents]
     mean_val = sum(vals) / len(vals)
     pct = (mean_val / mean_mttr * 100.0) if mean_mttr > 0 else 0.0

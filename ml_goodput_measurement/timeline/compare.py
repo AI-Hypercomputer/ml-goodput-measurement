@@ -52,17 +52,17 @@ from typing import Any, Optional, Sequence, Union
 from cloud_goodput.ml_goodput_measurement.timeline import compare_data
 from cloud_goodput.ml_goodput_measurement.timeline import compare_model
 from cloud_goodput.ml_goodput_measurement.timeline import formatting
-from cloud_goodput.ml_goodput_measurement.timeline import metrics
 from cloud_goodput.ml_goodput_measurement.timeline import templating
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases
+from cloud_goodput.ml_goodput_measurement.timeline.constants import styles
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 from cloud_goodput.ml_goodput_measurement.timeline.figures import compare as compare_figures
 import markupsafe
 
 _TOOL_NAME = 'ml-goodput-measurement timeline'
-
-# Chip color of the sub-phases that are in no phase group.
-_UNGROUPED_PHASE_COLOR = '#cbd5e1'
-_PHASE_GROUP_COLORS = {g.key: g.color for g in compare_data.PHASE_GROUPS}
-_PHASE_GROUP_COLORS[compare_model.UNGROUPED] = _UNGROUPED_PHASE_COLOR
+_COMPARE_PNG_SCALE = 2
+_PHASE_GROUP_COLORS = {g.key: g.color for g in phases.PHASE_GROUPS}
+_PHASE_GROUP_COLORS[phases.UNGROUPED_PHASE_KEY] = styles.UNGROUPED_PHASE_COLOR
 
 
 def _chart_div(
@@ -90,7 +90,7 @@ def _chart_div(
               'toImageButtonOptions': {
                   'format': 'png',
                   'filename': card.png_filename,
-                  'scale': 2,
+                  'scale': _COMPARE_PNG_SCALE,
               },
           },
       )
@@ -144,11 +144,11 @@ def to_comparison_html(
       charts=charts,
       tool=_TOOL_NAME,
       generated=generated,
-      goodput_green=compare_model.GOODPUT_GREEN,
-      goodput_yellow=compare_model.GOODPUT_YELLOW,
-      change_pct=compare_model.CHANGE_PCT,
-      phase_groups=compare_data.PHASE_GROUPS,
-      phase_labels=metrics.RECOVERY_PHASE_LABELS,
+      goodput_green=thresholds.GOODPUT_GREEN_PCT,
+      goodput_yellow=thresholds.GOODPUT_YELLOW_PCT,
+      change_pct=thresholds.NOTABLE_CHANGE_PCT,
+      phase_groups=phases.PHASE_GROUPS,
+      phase_labels=phases.RECOVERY_PHASE_LABELS,
       phase_colors=_PHASE_GROUP_COLORS,
   )
 
@@ -232,11 +232,11 @@ def csv_rows(
         'mean_lost_progress_s': round(s.mean_lost_progress_s, 3),
         'mean_rolled_back_steps': round(stats.mean_rolled_back_steps, 3),
     }
-    for g in compare_data.PHASE_GROUPS:
+    for g in phases.PHASE_GROUPS:
       row[f'group_{g.key}_mean_s'] = round(s.group_mean_s(g), 3)
-    for g in compare_data.PHASE_GROUPS:
+    for g in phases.PHASE_GROUPS:
       row[f'group_{g.key}_pct_of_mttr'] = round(s.group_share_pct(g), 3)
-    for phase in metrics.RECOVERY_PHASE_ORDER:
+    for phase in phases.RECOVERY_PHASE_ORDER:
       row[f'phase_{phase}_mean_s'] = round(s.phase_mean_s(phase), 3)
     rows.append(row)
   return rows

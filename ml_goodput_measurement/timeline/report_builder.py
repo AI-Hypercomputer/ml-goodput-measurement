@@ -21,11 +21,11 @@ from cloud_goodput.ml_goodput_measurement.timeline import builder
 from cloud_goodput.ml_goodput_measurement.timeline import events
 from cloud_goodput.ml_goodput_measurement.timeline import metrics
 from cloud_goodput.ml_goodput_measurement.timeline import report_model
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases as phase_constants
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 from cloud_goodput.ml_goodput_measurement.timeline.figures import timeline as timeline_figures
 import pandas as pd
 
-# A recovery sub-phase whose mean is at most this long is shown as inactive.
-_ACTIVE_PHASE_MIN_S = 0.05
 # The Workload Overview badge labels of the panels below its Gantt rows, by
 # their name in the figure's layout.meta['panels'].
 _OVERVIEW_BADGE = 'Full Timeline & Sub-Event Overlay'
@@ -115,19 +115,19 @@ def _build_summary(
 
     # The 10 recovery sub-phases, which sum to 100% of the MTTR.
     phases = []
-    for key in metrics.RECOVERY_PHASE_ORDER:
+    for key in phase_constants.RECOVERY_PHASE_ORDER:
       pstat = rec_stats.phase_stats.get(
           key, {'mean': 0.0, 'min': 0.0, 'max': 0.0, 'pct_of_mttr': 0.0}
       )
       phases.append(
           report_model.PhaseRow(
               key=key,
-              label=metrics.RECOVERY_PHASE_LABELS[key],
+              label=phase_constants.RECOVERY_PHASE_LABELS[key],
               mean_s=pstat['mean'],
               min_s=pstat['min'],
               max_s=pstat['max'],
               pct_of_mttr=pstat['pct_of_mttr'],
-              is_active=pstat['mean'] > _ACTIVE_PHASE_MIN_S,
+              is_active=pstat['mean'] > thresholds.ACTIVE_PHASE_MIN_S,
           )
       )
 

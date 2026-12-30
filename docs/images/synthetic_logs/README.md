@@ -1,7 +1,8 @@
 # Synthetic goodput logs
 
-The screenshots in `docs/images/` are rendered from these logs. They are made
-up: the workload names, times and numbers are all synthetic.
+The screenshots in `docs/images/` and the interactive example in
+`docs/examples/` are rendered from these logs. They are made up: the workload
+names, times and numbers are all synthetic.
 
 *   `full-restart-1.json`, `elastic-gcs-1.json` and `elastic-snapshot-1.json`:
     goodput log payloads of three example workloads, a full restart, an elastic
@@ -26,13 +27,18 @@ python "$LOGS/gen_synthetic.py"  # optional: rewrites the logs in $LOGS
 python -m ml_goodput_measurement.timeline --command=export \
   --entries_path="$LOGS/full-restart-1.json" \
   --output_path=full-restart-1_timeline.html --entries_cache_dir=
+python -m ml_goodput_measurement.timeline --command=export \
+  --entries_path="$LOGS/elastic-gcs-1.json" \
+  --output_path=elastic_gcs_timeline.html --entries_cache_dir=
 python -m ml_goodput_measurement.timeline --command=compare \
   --compare_config="$LOGS/compare_config.json" --output_path=comparison.html \
   --nocompare_jobset_lookup --entries_cache_dir=
 ```
 
 Only `gen_synthetic.py` writes to the checkout: it rewrites the logs and
-`compare_config.json` next to it, which are meant to be committed. `compare`
-reads the logs that `compare_config.json` lists from the config's directory.
+`compare_config.json` next to it, which are meant to be committed. To refresh
+the checked-in interactive example, copy `elastic_gcs_timeline.html` from the
+scratch directory to `docs/examples/elastic_gcs_timeline.html`. `compare` reads
+the logs that `compare_config.json` lists from the config's directory.
 `elastic-snapshot-1.json` renders the same way with `--command=export`. The
 images are 1440 px wide screenshots at 2x, with plotly's mode bar hidden.

@@ -38,72 +38,8 @@ from cloud_goodput.ml_goodput_measurement.timeline import event_parser
 from cloud_goodput.ml_goodput_measurement.timeline import events
 from cloud_goodput.ml_goodput_measurement.timeline import log_fetcher
 from cloud_goodput.ml_goodput_measurement.timeline import metrics
-
-
-@dataclasses.dataclass(frozen=True)
-class PhaseGroup:
-  """Recovery sub-phases that are shown as one color in the comparison."""
-
-  key: str
-  label: str
-  short: str  # Mini-bar text, e.g. '15% Wait'.
-  brief: str  # Primary bottleneck text, e.g. 'Slice Wait 1.8m'.
-  color: str
-  phases: tuple[str, ...]
-
-
-# Every recovery sub-phase belongs to exactly one group, so the group means of
-# a workload add up to its mean MTTR. JIT compile overhead is counted in the
-# XLA group, so the last group is Lost Progress (repeated steps, excl. JIT).
-# The timeline page's "Wasted Progress" is Lost Progress plus that JIT compile,
-# so phase 10 is not called Wasted Progress here.
-PHASE_GROUPS: tuple[PhaseGroup, ...] = (
-    PhaseGroup(
-        key='infra',
-        label='Slice Wait / Infra Recovery',
-        short='Wait',
-        brief='Slice Wait',
-        color='#4285f4',
-        phases=('fault_detection_teardown', 'slice_wait_reschedule'),
-    ),
-    PhaseGroup(
-        key='init',
-        label='Init (Pathways \u00b7 Mesh \u00b7 Data Init)',
-        short='Init',
-        brief='Init',
-        color='#9aa0a6',
-        phases=(
-            'pathways_cluster_init',
-            'tpu_mesh_model_init',
-            'data_iterator_init',
-            'first_batch_data_loading',
-        ),
-    ),
-    PhaseGroup(
-        key='restore',
-        label='Ckpt / Snapshot Restore',
-        short='Ckpt',
-        brief='Ckpt Restore',
-        color='#a142f4',
-        phases=('checkpoint_restore',),
-    ),
-    PhaseGroup(
-        key='xla',
-        label='XLA (AOT + JIT)',
-        short='XLA',
-        brief='XLA Compile',
-        color='#f9ab00',
-        phases=('aot_xla_compilation', 'jit_compile_overhead'),
-    ),
-    PhaseGroup(
-        key='lost',
-        label='Lost Progress (Repeated Steps)',
-        short='Lost',
-        brief='Lost Progress',
-        color='#ea4335',
-        phases=('lost_progress',),
-    ),
-)
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 
 _SPEC_KEYS = (
     'workload_id',
@@ -135,6 +71,22 @@ _CONFIG_KEYS = (
 _DEFAULT_KEYS = ('project_id', 'start_time', 'end_time', 'model', 'group')
 _GROUP_KEYS = ('name', 'description')
 _SHAPE_RE = re.compile(r'(?<![0-9a-z])(\d+)x(\d+k?)(?![0-9a-z])', re.IGNORECASE)
+
+# The TPU replicated jobs of a JobSet are those whose containers use this
+# resource; the node selector names the TPU type.
+_TPU_RESOURCE = 'google.com/tpu'
+_TPU_ACCELERATOR_SELECTOR = 'cloud.google.com/gke-tpu-accelerator'
+# The JobSet create entry of a workload is searched from _JOBSET_LOOKBACK
+# before to _JOBSET_SLACK after its first goodput event, newest first.
+_JOBSET_LOOKBACK = datetime.timedelta(days=2)
+_JOBSET_SLACK = datetime.timedelta(minutes=10)
+# Minimum plausible Unix epoch timestamp when scanning log payloads for the
+# earliest event time (excludes small durations).
+_MIN_VALID_EPOCH_S = 1e9
+# Footnote of a workload whose goodput log has no training steps.
+_NO_STEPS_NOTE = 'Goodput n/a: no training step events in its goodput log.'
+# Fallback table group name when some workloads have a group and others do not.
+_OTHER_GROUP = 'Other'
 
 
 def parse_shape(workload_id: str) -> str:
@@ -436,7 +388,7 @@ _T = TypeVar('_T')
 
 def _with_quota_retries(workload_id: str, fetch: Callable[[], _T]) -> _T:
   """Calls fetch, retrying it on Cloud Logging quota errors."""
-  waits = log_fetcher.QUOTA_RETRY_WAITS_S
+  waits = thresholds.QUOTA_RETRY_WAITS_S
   for attempt, wait_s in enumerate(waits, start=1):
     try:
       return fetch()
@@ -671,16 +623,8 @@ def _write_cache(path: str, data: dict[str, Any]) -> None:
       os.remove(tmp_path)
 
 
-# The TPU replicated jobs of a JobSet are those whose containers use this
-# resource; the node selector names the TPU type.
-_TPU_RESOURCE = 'google.com/tpu'
-_TPU_ACCELERATOR_SELECTOR = 'cloud.google.com/gke-tpu-accelerator'
 # model_name=... or --model_name=..., but not e.g. base_model_name=...
 _MODEL_NAME_RE = re.compile(r'(?<![\w.\-])(?:--)?model_name=[\'"]?([\w.\-]+)')
-# The JobSet create entry of a workload is searched from _JOBSET_LOOKBACK
-# before to _JOBSET_SLACK after its first goodput event, newest first.
-_JOBSET_LOOKBACK = datetime.timedelta(days=2)
-_JOBSET_SLACK = datetime.timedelta(minutes=10)
 
 
 def _number(value: Any) -> Optional[float]:
@@ -775,7 +719,7 @@ def _first_event_time(
       continue
     for key, value in entry.items():
       t = _number(value) if key.endswith('_time') else None
-      if t is not None and t > 1e9:
+      if t is not None and t > _MIN_VALID_EPOCH_S:
         times.append(t)
   if not times:
     return None
@@ -961,7 +905,7 @@ def load_workloads(
     specs: Sequence[WorkloadSpec],
     project_id: str,
     cache_dir: Optional[str] = None,
-    max_parallel: int = 4,
+    max_parallel: int = thresholds.DEFAULT_COMPARE_PARALLEL_FETCHES,
     jobset_lookup: bool = False,
     refresh: bool = False,
 ) -> list[LoadedWorkload]:
@@ -1078,17 +1022,13 @@ class WorkloadSummary:
   def phase_mean_s(self, phase: str) -> float:
     return float(self.rec_stats.phase_stats.get(phase, {}).get('mean', 0.0))
 
-  def group_mean_s(self, group: PhaseGroup) -> float:
+  def group_mean_s(self, group: phases.PhaseGroup) -> float:
     return sum(self.phase_mean_s(p) for p in group.phases)
 
-  def group_share_pct(self, group: PhaseGroup) -> float:
+  def group_share_pct(self, group: phases.PhaseGroup) -> float:
     if self.mean_mttr_s <= 0:
       return 0.0
     return self.group_mean_s(group) / self.mean_mttr_s * 100.0
-
-
-# Footnote of a workload whose goodput log has no training steps.
-_NO_STEPS_NOTE = 'Goodput n/a: no training step events in its goodput log.'
 
 
 def _has_steps(segments: Sequence[builder.Segment]) -> bool:
@@ -1183,9 +1123,6 @@ class SummaryGroup:
   # The workload that the group's "vs. baseline" changes, "N× faster/slower
   # MTTR" text and MTTR colors compare with; see _pick_baseline.
   baseline: Optional[WorkloadSummary] = None
-
-
-_OTHER_GROUP = 'Other'
 
 
 def _pick_baseline(

@@ -28,6 +28,8 @@ from cloud_goodput.ml_goodput_measurement.timeline import report_builder
 from cloud_goodput.ml_goodput_measurement.timeline import report_model
 from cloud_goodput.ml_goodput_measurement.timeline import step_times
 from cloud_goodput.ml_goodput_measurement.timeline import templating
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases
+from cloud_goodput.ml_goodput_measurement.timeline.constants import styles as style_constants
 from cloud_goodput.ml_goodput_measurement.timeline.figures import timeline as timeline_figures
 
 
@@ -955,11 +957,11 @@ class MetricsTest(absltest.TestCase):
         inc.phases['jit_compile_overhead'], 5.0
     )  # (195 - 180) - 10
     self.assertAlmostEqual(
-        sum(inc.phases[k] for k in metrics.RECOVERY_PHASE_ORDER[:8]),
+        sum(inc.phases[k] for k in phases.RECOVERY_PHASE_ORDER[:8]),
         inc.downtime_s,
     )
     self.assertAlmostEqual(
-        sum(inc.phases[k] for k in metrics.RECOVERY_PHASE_ORDER),
+        sum(inc.phases[k] for k in phases.RECOVERY_PHASE_ORDER),
         inc.mttr_s,
     )
 
@@ -1064,7 +1066,7 @@ class MetricsTest(absltest.TestCase):
             inc.phases['aot_xla_compilation'], 0.0 if snapshot_save else 3.0
         )
         self.assertAlmostEqual(
-            sum(inc.phases[k] for k in metrics.RECOVERY_PHASE_ORDER[:8]),
+            sum(inc.phases[k] for k in phases.RECOVERY_PHASE_ORDER[:8]),
             inc.downtime_s,
         )
 
@@ -1290,7 +1292,9 @@ class MetricsTest(absltest.TestCase):
         ),
     ]
     fig = timeline_figures.build_overview_figure(segs, 'test-workload')
-    dl_color = events.EVENT_STYLE_MAP[events.EventType.DATA_LOADING].color
+    dl_color = style_constants.EVENT_STYLE_MAP[
+        events.EventType.DATA_LOADING
+    ].color
     dl_traces = [
         tr
         for tr in fig.data
@@ -1336,7 +1340,9 @@ class MetricsTest(absltest.TestCase):
         ),
     ]
     fig = timeline_figures.build_figure(segs, 'Test Run')
-    dl_color = events.EVENT_STYLE_MAP[events.EventType.DATA_LOADING].color
+    dl_color = style_constants.EVENT_STYLE_MAP[
+        events.EventType.DATA_LOADING
+    ].color
     dl_traces = [
         tr
         for tr in fig.data
@@ -1377,7 +1383,9 @@ class MetricsTest(absltest.TestCase):
         ),
     ]
     fig = timeline_figures.build_figure(segs, 'Test Run')
-    jit_color = events.EVENT_STYLE_MAP[events.EventType.JIT_COMPILE].color
+    jit_color = style_constants.EVENT_STYLE_MAP[
+        events.EventType.JIT_COMPILE
+    ].color
     jit_traces = [
         tr
         for tr in fig.data
@@ -1577,8 +1585,12 @@ class MetricsTest(absltest.TestCase):
         {'job_end_time': 50.0},
     ]
     segments = builder.build_timeline(event_parser.parse_entries(entries))
-    container_color = events.EVENT_STYLE_MAP[events.EventType.STEP_BLOCK].color
-    part_color = events.EVENT_STYLE_MAP[events.EventType.PRODUCTIVE_STEPS].color
+    container_color = style_constants.EVENT_STYLE_MAP[
+        events.EventType.STEP_BLOCK
+    ].color
+    part_color = style_constants.EVENT_STYLE_MAP[
+        events.EventType.PRODUCTIVE_STEPS
+    ].color
 
     # Per-run chart: the container is a wide bar, the parts are thin bars
     # with the legend names of the Wasted Progress / Lost Progress pattern.
@@ -2087,7 +2099,7 @@ class OverviewPanelsTest(absltest.TestCase):
         for s in shapes
         if s.type == 'rect' and s.yref == 'y2' and s.xref == 'x'
     ]
-    self.assertEqual(band.fillcolor, timeline_figures._OVERVIEW_PLOT_BG_COLOR)
+    self.assertEqual(band.fillcolor, style_constants.COLOR_PLOT_BG)
     self.assertAlmostEqual(band.y0, 2.3)
     self.assertAlmostEqual(band.y1, 1.725)
     (line,) = [s for s in shapes if s.type == 'line' and s.yref == 'y2']
@@ -2166,6 +2178,14 @@ class OverviewPanelsTest(absltest.TestCase):
     self.assertIn('\u25c6 checkpoint save', legend.text)
     self.assertIn('\u25cf other', legend.text)
     self.assertNotIn('JIT compile', legend.text)
+
+
+class TimelineStyleConstantsTest(absltest.TestCase):
+
+  def test_event_style_and_z_order_cover_every_event_type(self):
+    expected_events = set(events.EventType)
+    self.assertEqual(set(style_constants.EVENT_STYLE_MAP), expected_events)
+    self.assertEqual(set(timeline_figures._Z_ORDER_PRIORITY), expected_events)
 
 
 class RendererTest(absltest.TestCase):

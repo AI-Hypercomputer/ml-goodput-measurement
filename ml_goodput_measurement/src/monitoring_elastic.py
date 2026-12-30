@@ -30,7 +30,7 @@ class ElasticGoodputMonitor(monitoring.GoodputMonitor):
       include_slice_efficiency: bool = False,
       configured_ideal_step_time=None,
       step_deviation_interval_seconds: int = 10,
-      gcp_options: GCPOptions = GCPOptions(),
+      gcp_options: GCPOptions | None = None,
       skip_final_flush: bool = False,
       final_flush_timeout_seconds: (
           float | None

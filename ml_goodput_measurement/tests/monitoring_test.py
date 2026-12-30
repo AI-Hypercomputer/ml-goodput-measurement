@@ -788,6 +788,10 @@ class GoodputMonitorTests(absltest.TestCase):
           self.tensorboard_dir,
           upload_interval=_TEST_UPLOAD_INTERVAL,
           monitoring_enabled=True,
+          gcp_options=GCPOptions(
+              enable_gcp_goodput_metrics=False,
+              enable_gcp_step_deviation_metrics=False,
+          ),
           final_flush_timeout_seconds=5,
           wait_for_job_end_seconds=30,
       )
@@ -804,12 +808,63 @@ class GoodputMonitorTests(absltest.TestCase):
         self.tensorboard_dir,
         upload_interval=_TEST_UPLOAD_INTERVAL,
         monitoring_enabled=True,
+        gcp_options=GCPOptions(
+            enable_gcp_goodput_metrics=False,
+            enable_gcp_step_deviation_metrics=False,
+        ),
         final_flush_timeout_seconds=None,
         wait_for_job_end_seconds=30,
     )
     self.assertEqual(
         goodput_monitor._worker_config['wait_for_job_end_seconds'], 30
     )
+
+  @patch.object(goodput_utils, 'get_accelerator_type', return_value=None)
+  @patch.object(goodput_utils, 'get_node_zone', return_value=None)
+  @patch.object(goodput_utils, 'get_gcp_project_id', return_value=None)
+  @patch('tensorboardX.writer.SummaryWriter')
+  @patch('google.cloud.logging.Client')
+  def test_gcp_options_are_not_shared_between_monitors(
+      self, mock_logger_client, mock_summary_writer, *_
+  ):
+    """Disabling GCM for one monitor must not leak into later monitors."""
+    mock_summary_writer.return_value = MagicMock()
+    mock_logger_client.return_value = MagicMock()
+    caller_options = GCPOptions()
+
+    with self.assertLogs(monitoring.logger, level='WARNING') as logs:
+      first_monitor = monitoring.GoodputMonitor(
+          self.job_name,
+          self.logger_name,
+          self.tensorboard_dir,
+          upload_interval=_TEST_UPLOAD_INTERVAL,
+          monitoring_enabled=True,
+      )
+      monitoring.GoodputMonitor(
+          self.job_name,
+          self.logger_name,
+          self.tensorboard_dir,
+          upload_interval=_TEST_UPLOAD_INTERVAL,
+          monitoring_enabled=True,
+      )
+      monitoring.GoodputMonitor(
+          self.job_name,
+          self.logger_name,
+          self.tensorboard_dir,
+          upload_interval=_TEST_UPLOAD_INTERVAL,
+          monitoring_enabled=True,
+          gcp_options=caller_options,
+      )
+
+    warning = 'Project ID or location could not be determined'
+    self.assertLen(logs.output, 3)
+    self.assertIn(warning, logs.output[0])
+    self.assertIn(warning, logs.output[1])
+    self.assertIn(warning, logs.output[2])
+    self.assertFalse(
+        first_monitor._worker_config['gcp_options'].enable_gcp_goodput_metrics
+    )
+    self.assertEqual(caller_options, GCPOptions())
 
   @patch(
       'cloud_goodput.ml_goodput_measurement.src.monitoring._create_tensorboard_writer'

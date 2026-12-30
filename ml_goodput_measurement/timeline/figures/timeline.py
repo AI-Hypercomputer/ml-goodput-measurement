@@ -25,11 +25,22 @@ from cloud_goodput.ml_goodput_measurement.timeline import events
 from cloud_goodput.ml_goodput_measurement.timeline import formatting
 from cloud_goodput.ml_goodput_measurement.timeline import metrics
 from cloud_goodput.ml_goodput_measurement.timeline import step_times
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases
+from cloud_goodput.ml_goodput_measurement.timeline.constants import styles
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 
-_FALLBACK_COLOR = '#95a5a6'
+_TIMELINE_FONT_FAMILY = (
+    'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+)
+_HOVER_FONT_FAMILY = 'Inter, system-ui, sans-serif'
+_COLOR_ACTIVE_BTN_BG = '#dbeafe'
+_COLOR_LEGEND_BG = 'rgba(248, 250, 252, 0.92)'
+_COLOR_PANEL_LEGEND_BG = 'rgba(255, 255, 255, 0.88)'
+_COLOR_INTERRUPTION_ACCENT = '#fca5a5'
+_BREAKDOWN_ACTIVE_BORDER_COLOR = 'rgba(15, 23, 42, 0.12)'
 
 _OVERVIEW_KIND_LABELS: dict[events.EventType, str] = {
     events.EventType.STEP_BLOCK: 'Stepping',
@@ -37,33 +48,7 @@ _OVERVIEW_KIND_LABELS: dict[events.EventType, str] = {
     events.EventType.STARTUP: 'Startup / Recovery',
     events.EventType.INTERRUPTION: 'Interruption',
 }
-_OVERVIEW_LEGEND_LABELS: dict[events.EventType, str] = {
-    events.EventType.STEP_BLOCK: (
-        'Stepping (Productive Steps + JIT compile overhead)'
-    ),
-    events.EventType.PRODUCTIVE_STEPS: 'Productive Steps (excl. JIT compile)',
-    events.EventType.WASTED_PROGRESS: (
-        'Wasted Progress (Lost + JIT compile during wasted progress)'
-    ),
-    events.EventType.LOST_PROGRESS: (
-        'Lost Progress (Repeated Steps, excl. JIT compile)'
-    ),
-    events.EventType.STARTUP: 'Startup / Recovery',
-    events.EventType.INTERRUPTION: 'Interruption',
-    events.EventType.TPU_INIT: 'Device Init (TPU)',
-    events.EventType.TRAINING_PREP: 'Training Prep',
-    events.EventType.CHECKPOINT_RESTORE: 'Checkpoint / Snapshot Restore',
-    events.EventType.SNAPSHOT_SAVE: 'Snapshot Save',
-    events.EventType.AOT_COMPILE: 'AOT Compilation',
-    events.EventType.DATA_LOADING: 'Data Loading',
-    events.EventType.JIT_COMPILE: 'JIT Compile Overhead',
-    events.EventType.CHECKPOINT_SAVE: 'Checkpoint Save',
-    events.EventType.ELASTIC_REINIT: 'Elastic Reinitialization',
-    events.EventType.ELASTIC_SCALE_UP: 'Elastic Scale Up',
-    events.EventType.ELASTIC_SLICE_DOWN: 'Elastic Slice Down',
-    events.EventType.CUSTOM: 'Custom Badput',
-}
-_OVERVIEW_STARTUP_SUBEVENTS = {
+_OVERVIEW_STARTUP_SUBEVENTS: frozenset[events.EventType] = frozenset({
     events.EventType.ELASTIC_REINIT,
     events.EventType.ELASTIC_SCALE_UP,
     events.EventType.ELASTIC_SLICE_DOWN,
@@ -74,14 +59,14 @@ _OVERVIEW_STARTUP_SUBEVENTS = {
     events.EventType.AOT_COMPILE,
     events.EventType.DATA_LOADING,
     events.EventType.CUSTOM,
-}
-_OVERVIEW_STEPPING_SUBEVENTS = {
+})
+_OVERVIEW_STEPPING_SUBEVENTS: frozenset[events.EventType] = frozenset({
     events.EventType.PRODUCTIVE_STEPS,
     events.EventType.LOST_PROGRESS,
     events.EventType.JIT_COMPILE,
     events.EventType.CHECKPOINT_SAVE,
     events.EventType.CUSTOM,
-}
+})
 # Z-order priority from bottom (0 = holding containers) to top (small nested
 # sub-events). Productive Steps and Lost Progress are the parts of their
 # containers outside the JIT Compile Overhead, so they sit just below it.
@@ -106,25 +91,26 @@ _Z_ORDER_PRIORITY: dict[events.EventType, int] = {
     events.EventType.CHECKPOINT_SAVE: 15,
     events.EventType.CUSTOM: 16,
 }
-PHASE_COLORS: dict[str, str] = {
-    'fault_detection_teardown': '#dc2626',
-    'slice_wait_reschedule': '#ef4444',
-    'pathways_cluster_init': '#06b6d4',
-    'tpu_mesh_model_init': '#f97316',
-    'data_iterator_init': '#6366f1',
-    'checkpoint_restore': '#14b8a6',
-    'aot_xla_compilation': '#8b5cf6',
-    'first_batch_data_loading': '#ec4899',
-    'jit_compile_overhead': '#d946ef',
-    'lost_progress': '#f59e0b',
-}
-_MID_TIER_SUBEVENTS = {
+_DEFAULT_Z_ORDER = 50
+_MID_TIER_SUBEVENTS: frozenset[events.EventType] = frozenset({
     events.EventType.ELASTIC_REINIT,
     events.EventType.TRAINING_PREP,
     events.EventType.ELASTIC_SCALE_UP,
     events.EventType.ELASTIC_SLICE_DOWN,
-}
-_OVERVIEW_ROW_ORDER = ['Stepping', 'Startup / Recovery', 'Interruption']
+})
+_OVERVIEW_ROW_ORDER: tuple[str, ...] = (
+    'Stepping',
+    'Startup / Recovery',
+    'Interruption',
+)
+
+# Bar tier styles: (bar_width, corner_radius, border_color, border_width).
+_WASTED_PROGRESS_BAR_STYLE = (0.68, 6, 'rgba(217, 119, 6, 0.4)', 1.2)
+_STEP_BLOCK_BAR_STYLE = (0.68, 6, 'rgba(5, 150, 105, 0.4)', 1.2)
+_CONTAINER_BAR_STYLE = (0.68, 6, 'rgba(15, 23, 42, 0.14)', 1.0)
+_MID_TIER_BAR_STYLE = (0.48, 4, styles.COLOR_WHITE, 1.4)
+_CHECKPOINT_SAVE_BAR_STYLE = (0.48, 3, styles.COLOR_WHITE, 1.6)
+_SUBEVENT_BAR_STYLE = (0.42, 3, styles.COLOR_WHITE, 1.4)
 
 # Overview figure geometry in pixels. The Gantt rows, legend, range selector,
 # range slider and title keep the sizes and offsets they had before the panels
@@ -141,6 +127,8 @@ _OVERVIEW_LEGEND_GAP_PX = 65
 _OVERVIEW_RANGESELECTOR_GAP_PX = 8
 _OVERVIEW_RANGESLIDER_PX = 19
 _OVERVIEW_TITLE_TOP_PX = 14
+_OVERVIEW_MARGIN_L_PX = 135
+_OVERVIEW_MARGIN_R_PX = 25
 # Per-run timeline geometry in pixels: a 100px plot, with the "Event Type"
 # legend 15px above it and the title 12px below the top of the figure.
 _RUN_TOP_PX = 95
@@ -148,38 +136,55 @@ _RUN_BOTTOM_PX = 45
 _RUN_PLOT_PX = 100
 _RUN_LEGEND_GAP_PX = 15
 _RUN_TITLE_TOP_PX = 12
+_RUN_MARGIN_L_PX = 115
+_RUN_MARGIN_R_PX = 25
 # When the "Event Type" legend of the overview or of a run's timeline wraps
 # into more rows than the top margin fits, static/fit_legend.js makes the
 # margin and the figure taller, so that the legend stays at least this far
 # below the title.
 _FIT_LEGEND_TITLE_GAP_PX = 8
-# Step-time panel: steps slower than this multiple of their expected step time
-# (the baseline, or with fewer active elastic slices the step time measured
-# with them; see step_times.Baseline) are slow (the builder uses the same
-# threshold for JIT compile overhead), and the y-axis stops at
-# max(2.5 x baseline, 1.1 x p95) so a few very slow steps do not flatten the
-# rest.
-_SLOW_STEP_FACTOR = 1.15
+_SUBEVENT_MIN_VIS_FRACTION = 0.004
+_CONTAINER_MIN_VIS_S = 0.05
+
+# Step-time panel: steps slower than thresholds.SLOW_STEP_FACTOR times their
+# expected step time are slow, and the y-axis stops at max(2.5 x baseline,
+# 1.1 x p95) so a few very slow steps do not flatten the rest.
 _STEP_TIME_RANGE_FACTOR = 2.5
 _STEP_TIME_RANGE_PERCENTILE = 0.95
+_STEP_TIME_HEADROOM_FACTOR = 1.1
+_STEP_MARKER_SIZE_CLIPPED = 7
+_STEP_MARKER_SIZE_SLOW = 5.5
+_STEP_MARKER_SIZE_NORMAL = 3.5
 _STEP_LINE_COLOR = '#0284c7'
 # Slow steps during a checkpoint save or a JIT compile overhead segment get the
 # Gantt color of that sub-event; only the other slow steps are red.
 _SLOW_STEP_COLOR = '#e11d48'
-_CKPT_STEP_COLOR = events.EVENT_STYLE_MAP[
+_CKPT_STEP_COLOR = styles.EVENT_STYLE_MAP[
     events.EventType.CHECKPOINT_SAVE
 ].color
-_JIT_STEP_COLOR = events.EVENT_STYLE_MAP[events.EventType.JIT_COMPILE].color
-_BASELINE_COLOR = '#334155'
+_JIT_STEP_COLOR = styles.EVENT_STYLE_MAP[events.EventType.JIT_COMPILE].color
+_BASELINE_COLOR = styles.COLOR_TEXT_SECONDARY
 _BASELINE_BAND_COLOR = 'rgba(16, 185, 129, 0.10)'
-# The overview's plot background; the step-time panel paints it over the
-# normal range band where the expected step time is below the baseline.
-_OVERVIEW_PLOT_BG_COLOR = '#f8fafc'
-_SLICE_COLORS = {
+
+# Elastic-slices panel.
+_SLICES_Y_HEADROOM_FACTOR = 1.15
+_SLICES_INT_TICK_MAX = 8
+_ACTIVE_SLICE_FILL_COLOR = 'rgba(5, 150, 105, 0.12)'
+_SLICE_COLORS: dict[str, str] = {
     'active': '#059669',
     'available': '#2563eb',
-    'total': '#64748b',
+    'total': styles.COLOR_TEXT_SUBTLE,
 }
+
+# Recovery breakdown bar chart geometry.
+_BREAKDOWN_BAR_WIDTH = 0.64
+_BREAKDOWN_TRACK_BG_FACTOR = 1.02
+_BREAKDOWN_TRACK_MAX_FACTOR = 1.32
+_BREAKDOWN_HEIGHT_PX = 365
+_BREAKDOWN_MARGIN_T_PX = 48
+_BREAKDOWN_MARGIN_B_PX = 42
+_BREAKDOWN_MARGIN_L_PX = 270
+_BREAKDOWN_MARGIN_R_PX = 110
 
 
 def run_label(run_idx: int) -> str:
@@ -193,15 +198,15 @@ def _style_tier_for_kind(
   """Returns (bar_width, cornerradius, border_color, border_width)."""
   if kind is None or kind in _OVERVIEW_KIND_LABELS:
     if kind == events.EventType.WASTED_PROGRESS:
-      return (0.68, 6, 'rgba(217, 119, 6, 0.4)', 1.2)
+      return _WASTED_PROGRESS_BAR_STYLE
     if kind == events.EventType.STEP_BLOCK:
-      return (0.68, 6, 'rgba(5, 150, 105, 0.4)', 1.2)
-    return (0.68, 6, 'rgba(15, 23, 42, 0.14)', 1.0)
+      return _STEP_BLOCK_BAR_STYLE
+    return _CONTAINER_BAR_STYLE
   if kind in _MID_TIER_SUBEVENTS:
-    return (0.48, 4, '#ffffff', 1.4)
+    return _MID_TIER_BAR_STYLE
   if kind == events.EventType.CHECKPOINT_SAVE:
-    return (0.48, 3, '#ffffff', 1.6)
-  return (0.42, 3, '#ffffff', 1.4)
+    return _CHECKPOINT_SAVE_BAR_STYLE
+  return _SUBEVENT_BAR_STYLE
 
 
 def _fix_legend(
@@ -215,7 +220,7 @@ def _fix_legend(
     matched = next(
         (
             k
-            for k, s in events.EVENT_STYLE_MAP.items()
+            for k, s in styles.EVENT_STYLE_MAP.items()
             if s.color == trace_color
         ),
         None,
@@ -228,7 +233,7 @@ def _fix_legend(
     label = (
         kind_label_map[matched]
         if (kind_label_map and matched and matched in kind_label_map)
-        else (events.EVENT_STYLE_MAP[matched].row_label if matched else None)
+        else (styles.EVENT_STYLE_MAP[matched].row_label if matched else None)
     )
     if matched and matched not in seen and label:
       trace.name = label
@@ -257,7 +262,7 @@ def _add_topmost_hover_layer(fig: go.Figure, df: pd.DataFrame) -> None:
     df: Records with Task, Start, Finish, Color, Hover and ZOrder columns, in
       draw order.
   """
-  color_to_kind = {s.color: k for k, s in events.EVENT_STYLE_MAP.items()}
+  color_to_kind = {s.color: k for k, s in styles.EVENT_STYLE_MAP.items()}
   fig.update_traces(hoverinfo='skip', hovertemplate=None)
 
   ys, bases, durs_ms, widths, hovers = [], [], [], [], []
@@ -311,12 +316,13 @@ def _hover(
     seg: builder.Segment, extra_lines: str = '', title_override: str = ''
 ) -> str:
   header = title_override or seg.label
+  lbl = styles.COLOR_BORDER
   return (
-      f'<b>{header}</b><br><span style="color:#cbd5e1">Start:</span>   '
+      f'<b>{header}</b><br><span style="color:{lbl}">Start:</span>   '
       f' {formatting.fmt_dt(seg.start)}<br><span'
-      ' style="color:#cbd5e1">End:</span>     '
+      f' style="color:{lbl}">End:</span>     '
       f' {formatting.fmt_dt(seg.end)}<br><span'
-      ' style="color:#cbd5e1">Duration:</span>'
+      f' style="color:{lbl}">Duration:</span>'
       f' <b>{formatting.fmt_duration(seg.duration_s)}</b>'
       f' ({seg.duration_s:.1f}s)'
       + extra_lines
@@ -439,9 +445,9 @@ def _panel_legend(fig: go.Figure, text: str, yaxis: str) -> None:
       yshift=2,
       showarrow=False,
       align='right',
-      font=dict(size=10.5, color='#334155'),
-      bgcolor='rgba(255, 255, 255, 0.88)',
-      bordercolor='#e2e8f0',
+      font=dict(size=10.5, color=styles.COLOR_TEXT_SECONDARY),
+      bgcolor=_COLOR_PANEL_LEGEND_BG,
+      bordercolor=styles.COLOR_GRID,
       borderwidth=1,
       borderpad=3,
   )
@@ -450,15 +456,18 @@ def _panel_legend(fig: go.Figure, text: str, yaxis: str) -> None:
 def _panel_yaxis(title: str, y_max: float) -> dict[str, Any]:
   """Layout shared by the y-axes of the panels below the Gantt rows."""
   return dict(
-      title=dict(text=title, font=dict(size=11, color='#475569'), standoff=8),
+      title=dict(
+          text=title, font=dict(size=11, color=styles.COLOR_TEXT_MUTED),
+          standoff=8,
+      ),
       range=[0, y_max],
       fixedrange=True,
       anchor='x',
-      tickfont=dict(size=10.5, color='#475569'),
+      tickfont=dict(size=10.5, color=styles.COLOR_TEXT_MUTED),
       showgrid=True,
-      gridcolor='#e2e8f0',
+      gridcolor=styles.COLOR_GRID,
       zeroline=False,
-      linecolor='#cbd5e1',
+      linecolor=styles.COLOR_BORDER,
   )
 
 
@@ -473,14 +482,15 @@ def _add_step_time_panel(
   """Adds the step time vs. baseline panel; returns its y-axis layout.
 
   One point per step (x = step start, y = time to the next step), with a gap
-  between runs. A step is slow when it takes more than _SLOW_STEP_FACTOR times
-  its expected time (see step_times.Baseline): the baseline, or for a step
-  with fewer active elastic slices the step time measured with them, drawn as
-  a dotted line with the normal range band raised or lowered to match. A step
-  with fewer active slices but no expected time (too few steps ran with them)
-  is never slow. Slow steps during a checkpoint save or a JIT compile overhead
-  segment get its Gantt color and a diamond or a square; the other slow steps
-  are red. Steps above the chart range are drawn at the top as triangles.
+  between runs. A step is slow when it takes more than
+  thresholds.SLOW_STEP_FACTOR times its expected time (see
+  step_times.Baseline): the baseline, or for a step with fewer active elastic
+  slices the step time measured with them, drawn as a dotted line with the
+  normal range band raised or lowered to match. A step with fewer active slices
+  but no expected time (too few steps ran with them) is never slow. Slow steps
+  during a checkpoint save or a JIT compile overhead segment get its Gantt
+  color and a diamond or a square; the other slow steps are red. Steps above
+  the chart range are drawn at the top as triangles.
 
   Args:
     fig: The overview figure.
@@ -501,13 +511,13 @@ def _add_step_time_panel(
   jits = step_times.overlapping(jit_compiles, all_deltas)
   times = sorted(d.delta_s for d in all_deltas)
   p95 = times[int(_STEP_TIME_RANGE_PERCENTILE * (len(times) - 1))]
-  slow_from = _SLOW_STEP_FACTOR * baseline_s
+  slow_from = thresholds.SLOW_STEP_FACTOR * baseline_s
   max_expected = max((t for t in expected_times if t), default=0.0)
   y_max = max(
       _STEP_TIME_RANGE_FACTOR * baseline_s,
-      1.1 * p95,
+      _STEP_TIME_HEADROOM_FACTOR * p95,
       # Keeps the raised band of the steps with fewer active slices in range.
-      1.1 * _SLOW_STEP_FACTOR * max_expected,
+      _STEP_TIME_HEADROOM_FACTOR * thresholds.SLOW_STEP_FACTOR * max_expected,
   )
 
   xs, ys, colors, symbols, sizes, hovers = [], [], [], [], [], []
@@ -536,7 +546,7 @@ def _add_step_time_panel(
       elif expected is None:
         vs = (
             f'{counts[0]} of {counts[1]} slices active: no expected time'
-            f' (fewer than {step_times.MIN_STEPS_FOR_EXPECTED} steps with them)'
+            f' (fewer than {thresholds.MIN_STEPS_FOR_EXPECTED} steps with them)'
         )
       else:
         if counts == prev_slices:
@@ -550,7 +560,10 @@ def _add_step_time_panel(
         )
       prev_slices = counts if fewer and expected is not None else None
 
-      slow = expected is not None and d.delta_s > _SLOW_STEP_FACTOR * expected
+      slow = (
+          expected is not None
+          and d.delta_s > thresholds.SLOW_STEP_FACTOR * expected
+      )
       color, symbol, why = _STEP_LINE_COLOR, 'circle', ''
       if slow:
         reasons = []
@@ -577,12 +590,18 @@ def _add_step_time_panel(
       ys.append(min(d.delta_s, y_max))
       colors.append(color)
       symbols.append('triangle-up' if clipped else symbol)
-      sizes.append(7 if clipped else (5.5 if slow else 3.5))
+      if clipped:
+        marker_size = _STEP_MARKER_SIZE_CLIPPED
+      elif slow:
+        marker_size = _STEP_MARKER_SIZE_SLOW
+      else:
+        marker_size = _STEP_MARKER_SIZE_NORMAL
+      sizes.append(marker_size)
       hovers.append(
           f'<b>Step {d.step} \u2192 {d.step + 1}</b><br>'
-          '<span style="color:#cbd5e1">Step time:</span>'
+          f'<span style="color:{styles.COLOR_BORDER}">Step time:</span>'
           f' <b>{d.delta_s:.2f}s</b> \u00b7 {vs}{why}{note}'
-          '<br><span style="color:#cbd5e1">Start:</span>'
+          f'<br><span style="color:{styles.COLOR_BORDER}">Start:</span>'
           f' {formatting.fmt_dt(d.start)}'
           f'<br>Run {run_idx + 1} \u2014 {run_label(run_idx)}'
       )
@@ -610,11 +629,11 @@ def _add_step_time_panel(
         x1=formatting.to_dt(end),
         yref=yaxis,
         y0=slow_from,
-        y1=_SLOW_STEP_FACTOR * expected,
+        y1=thresholds.SLOW_STEP_FACTOR * expected,
         fillcolor=(
             _BASELINE_BAND_COLOR
             if expected > baseline_s
-            else _OVERVIEW_PLOT_BG_COLOR
+            else styles.COLOR_PLOT_BG
         ),
         line=dict(width=0),
         layer='below',
@@ -667,7 +686,7 @@ def _add_step_time_panel(
   )
 
   vs_label = 'expected' if stretches else 'baseline'
-  threshold = f'> {_SLOW_STEP_FACTOR:.2f}\u00d7 {vs_label}'
+  threshold = f'> {thresholds.SLOW_STEP_FACTOR:.2f}\u00d7 {vs_label}'
   kinds = [
       f'<span style="color:{color}">{glyph} {label}</span>'
       for kind, color, glyph, label in (
@@ -725,14 +744,20 @@ def _add_slices_panel(
   bounds.append(max(timeline_end, bounds[-1]))
   xs = [formatting.to_dt(t) for t in bounds]
   max_count = max(max(c[1:]) for c in slice_counts)
-  y_max = max(max_count, 1) * 1.15
+  y_max = max(max_count, 1) * _SLICES_Y_HEADROOM_FACTOR
 
   # (name, column of slice_counts, color, line style, fill); active is drawn
   # last, on top of the others.
   for name, col, color, line, fill in (
       ('Total slices', 3, 'total', dict(width=1.4, dash='dot'), None),
       ('Available slices', 2, 'available', dict(width=1.6), None),
-      ('Active slices', 1, 'active', dict(width=2), 'rgba(5, 150, 105, 0.12)'),
+      (
+          'Active slices',
+          1,
+          'active',
+          dict(width=2),
+          _ACTIVE_SLICE_FILL_COLOR,
+      ),
   ):
     ys = [c[col] for c in slice_counts]
     fig.add_trace(
@@ -754,6 +779,7 @@ def _add_slices_panel(
   # Hover layer: a transparent bar per interval between two reports, so the
   # counts show wherever the cursor is in the panel.
   starts, widths_ms, hovers = [], [], []
+  lbl = styles.COLOR_BORDER
   for (t0, active, avail, total), t1 in zip(slice_counts, bounds[1:]):
     if t1 <= t0:
       continue
@@ -763,11 +789,11 @@ def _add_slices_panel(
     widths_ms.append((t1 - t0) * 1000.0)
     hovers.append(
         '<b>Elastic slices</b><br>'
-        f'<span style="color:#cbd5e1">Active:</span> <b>{active}</b> \u00b7'
-        f' <span style="color:#cbd5e1">Available:</span> {avail} \u00b7'
-        f' <span style="color:#cbd5e1">Total:</span> {total}{share}'
-        f'<br><span style="color:#cbd5e1">From:</span> {formatting.fmt_dt(t0)}'
-        f'<br><span style="color:#cbd5e1">Until:</span> {formatting.fmt_dt(t1)}'
+        f'<span style="color:{lbl}">Active:</span> <b>{active}</b> \u00b7'
+        f' <span style="color:{lbl}">Available:</span> {avail} \u00b7'
+        f' <span style="color:{lbl}">Total:</span> {total}{share}'
+        f'<br><span style="color:{lbl}">From:</span> {formatting.fmt_dt(t0)}'
+        f'<br><span style="color:{lbl}">Until:</span> {formatting.fmt_dt(t1)}'
         f' ({formatting.fmt_duration(t1 - t0)}){latest}'
     )
   if starts:
@@ -798,7 +824,7 @@ def _add_slices_panel(
       yaxis,
   )
   layout = _panel_yaxis('Slices', y_max)
-  if max_count <= 8:
+  if max_count <= _SLICES_INT_TICK_MAX:
     layout.update(tick0=0, dtick=1)
   return layout
 
@@ -868,14 +894,14 @@ def build_overview_figure(
   for seg in sorted(
       overview_segs, key=lambda s: _Z_ORDER_PRIORITY.get(s.kind, 0)
   ):
-    style = events.EVENT_STYLE_MAP.get(seg.kind)
+    style = styles.EVENT_STYLE_MAP.get(seg.kind)
     sub_details = _get_sub_event_details(seg, segments, rec_stats=rec_stats)
     run_desc = f'<br>Run: {seg.run_idx + 1} \u2014 {run_label(seg.run_idx)}'
     records.append({
         'Task': _OVERVIEW_KIND_LABELS[seg.kind],
         'Start': formatting.to_dt(seg.start),
         'Finish': formatting.to_dt(seg.end),
-        'Color': style.color if style else _FALLBACK_COLOR,
+        'Color': style.color if style else styles.FALLBACK_EVENT_COLOR,
         'Hover': _hover(seg, f'{run_desc}{sub_details}'),
         'ZOrder': _Z_ORDER_PRIORITY.get(seg.kind, 0),
     })
@@ -883,7 +909,10 @@ def build_overview_figure(
   # 2. Sub-events overlaid onto 'Startup / Recovery' and 'Stepping' rows
   sub_candidates = [s for s in segments if s.kind not in _OVERVIEW_KIND_LABELS]
   sub_candidates.sort(
-      key=lambda s: (_Z_ORDER_PRIORITY.get(s.kind, 50), -s.duration_s)
+      key=lambda s: (
+          _Z_ORDER_PRIORITY.get(s.kind, _DEFAULT_Z_ORDER),
+          -s.duration_s,
+      )
   )
 
   def _find_window(s, windows, require_overlap):
@@ -898,7 +927,7 @@ def build_overview_figure(
     )
 
   for s in sub_candidates:
-    style = events.EVENT_STYLE_MAP.get(s.kind)
+    style = styles.EVENT_STYLE_MAP.get(s.kind)
     run_desc = f'<br>Run: {s.run_idx + 1} \u2014 {run_label(s.run_idx)}'
 
     # Prefer the row whose window the sub-event overlaps in time (custom
@@ -941,9 +970,9 @@ def build_overview_figure(
           'Task': 'Startup / Recovery',
           'Start': formatting.to_dt(s.start),
           'Finish': formatting.to_dt(s.end),
-          'Color': style.color if style else _FALLBACK_COLOR,
+          'Color': style.color if style else styles.FALLBACK_EVENT_COLOR,
           'Hover': _hover(s, sub_extra),
-          'ZOrder': _Z_ORDER_PRIORITY.get(s.kind, 50),
+          'ZOrder': _Z_ORDER_PRIORITY.get(s.kind, _DEFAULT_Z_ORDER),
       })
     elif matching_step is not None:
       sub_extra = run_desc
@@ -958,9 +987,9 @@ def build_overview_figure(
           'Task': 'Stepping',
           'Start': formatting.to_dt(s.start),
           'Finish': formatting.to_dt(s.end),
-          'Color': style.color if style else _FALLBACK_COLOR,
+          'Color': style.color if style else styles.FALLBACK_EVENT_COLOR,
           'Hover': _hover(s, sub_extra),
-          'ZOrder': _Z_ORDER_PRIORITY.get(s.kind, 50),
+          'ZOrder': _Z_ORDER_PRIORITY.get(s.kind, _DEFAULT_Z_ORDER),
       })
 
   df = pd.DataFrame(records)
@@ -976,7 +1005,7 @@ def build_overview_figure(
       color_discrete_map={c: c for c in df['Color'].unique()},
       category_orders={'Task': row_order},
   )
-  _fix_legend(fig, kind_label_map=_OVERVIEW_LEGEND_LABELS)
+  _fix_legend(fig)
   _add_topmost_hover_layer(fig, df)
 
   # Panels below the Gantt rows, top to bottom, each on its own y-axis of the
@@ -1020,17 +1049,19 @@ def build_overview_figure(
   bottom_yaxis = panels[-1].yaxis if panels else 'y'
 
   fig.update_xaxes(
-      title=dict(text='Time (UTC)', font=dict(size=12, color='#475569')),
-      tickfont=dict(size=11, color='#475569'),
-      gridcolor='#e2e8f0',
+      title=dict(
+          text='Time (UTC)', font=dict(size=12, color=styles.COLOR_TEXT_MUTED)
+      ),
+      tickfont=dict(size=11, color=styles.COLOR_TEXT_MUTED),
+      gridcolor=styles.COLOR_GRID,
       griddash='dot',
-      linecolor='#cbd5e1',
+      linecolor=styles.COLOR_BORDER,
       anchor=bottom_yaxis,
       rangeslider=dict(
           visible=True,
           thickness=_OVERVIEW_RANGESLIDER_PX / plot_h,
-          bgcolor='#f1f5f9',
-          bordercolor='#cbd5e1',
+          bgcolor=styles.COLOR_TRACK_BG,
+          bordercolor=styles.COLOR_BORDER,
           borderwidth=1,
       ),
       rangeselector=dict(
@@ -1038,11 +1069,11 @@ def build_overview_figure(
           xanchor='left',
           y=1 + _OVERVIEW_RANGESELECTOR_GAP_PX / plot_h,
           yanchor='bottom',
-          bgcolor='#f1f5f9',
-          activecolor='#dbeafe',
-          bordercolor='#cbd5e1',
+          bgcolor=styles.COLOR_TRACK_BG,
+          activecolor=_COLOR_ACTIVE_BTN_BG,
+          bordercolor=styles.COLOR_BORDER,
           borderwidth=1,
-          font=dict(size=11, color='#334155'),
+          font=dict(size=11, color=styles.COLOR_TEXT_SECONDARY),
           buttons=[
               dict(count=1, label='1h', step='hour', stepmode='backward'),
               dict(count=6, label='6h', step='hour', stepmode='backward'),
@@ -1059,21 +1090,18 @@ def build_overview_figure(
           title=dict(text=''),
           autorange='reversed',
           fixedrange=True,
-          tickfont=dict(size=12, color='#1e293b'),
+          tickfont=dict(size=12, color=styles.COLOR_TEXT_DARK),
           showgrid=True,
-          gridcolor='#e2e8f0',
-          linecolor='#cbd5e1',
+          gridcolor=styles.COLOR_GRID,
+          linecolor=styles.COLOR_BORDER,
       )
   }
   for p, domain in zip(panels, domains[1:]):
     yaxes[p.yaxis.replace('y', 'yaxis')] = dict(p.yaxis_layout, domain=domain)
   fig.update_layout(
       font=dict(
-          family=(
-              'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,'
-              ' sans-serif'
-          ),
-          color='#0f172a',
+          family=_TIMELINE_FONT_FAMILY,
+          color=styles.COLOR_INK,
       ),
       title=dict(
           text=f'<b>Overview \u2014 {workload_id}</b>',
@@ -1081,11 +1109,12 @@ def build_overview_figure(
           x=0.0,
           xanchor='left',
           yanchor='top',
-          font=dict(size=14, color='#0f172a'),
+          font=dict(size=14, color=styles.COLOR_INK),
       ),
       barmode='overlay',
       legend_title=dict(
-          text='<b>Event Type</b>', font=dict(size=11.5, color='#334155')
+          text='<b>Event Type</b>',
+          font=dict(size=11.5, color=styles.COLOR_TEXT_SECONDARY),
       ),
       legend=dict(
           orientation='h',
@@ -1093,22 +1122,29 @@ def build_overview_figure(
           y=1 + _OVERVIEW_LEGEND_GAP_PX / plot_h,
           xanchor='left',
           x=0,
-          bgcolor='rgba(248, 250, 252, 0.92)',
-          bordercolor='#e2e8f0',
+          bgcolor=_COLOR_LEGEND_BG,
+          bordercolor=styles.COLOR_GRID,
           borderwidth=1,
-          font=dict(size=11.5, color='#334155'),
+          font=dict(size=11.5, color=styles.COLOR_TEXT_SECONDARY),
       ),
       hoverlabel=dict(
-          bgcolor='#0f172a',
-          bordercolor='#334155',
+          bgcolor=styles.COLOR_INK,
+          bordercolor=styles.COLOR_TEXT_SECONDARY,
           font=dict(
-              family='Inter, system-ui, sans-serif', size=12, color='#f8fafc'
+              family=_HOVER_FONT_FAMILY,
+              size=12,
+              color=styles.COLOR_PLOT_BG,
           ),
           align='left',
       ),
-      margin=dict(t=_OVERVIEW_TOP_PX, b=_OVERVIEW_BOTTOM_PX, l=135, r=25),
-      paper_bgcolor='#ffffff',
-      plot_bgcolor=_OVERVIEW_PLOT_BG_COLOR,
+      margin=dict(
+          t=_OVERVIEW_TOP_PX,
+          b=_OVERVIEW_BOTTOM_PX,
+          l=_OVERVIEW_MARGIN_L_PX,
+          r=_OVERVIEW_MARGIN_R_PX,
+      ),
+      paper_bgcolor=styles.COLOR_WHITE,
+      plot_bgcolor=styles.COLOR_PLOT_BG,
       height=height,
       meta=dict(
           panels=[p.name for p in panels],
@@ -1139,33 +1175,44 @@ def build_recovery_breakdown_figure(
   hovers_rev = []
 
   # Add the 10 recovery sub-phases from top to bottom.
-  for key in reversed(metrics.RECOVERY_PHASE_ORDER):
-    raw_lbl = metrics.RECOVERY_PHASE_LABELS[key]
+  lbl = styles.COLOR_BORDER
+  for key in reversed(phases.RECOVERY_PHASE_ORDER):
+    raw_lbl = phases.RECOVERY_PHASE_LABELS[key]
     val_s = float(incident.phases.get(key, 0.0))
     pct = (val_s / incident.mttr_s * 100.0) if incident.mttr_s > 0 else 0.0
-    is_active = val_s > 0.05
-    color = PHASE_COLORS.get(key, '#64748b') if is_active else '#e2e8f0'
-    b_color = 'rgba(15, 23, 42, 0.12)' if is_active else '#cbd5e1'
-    styled_lbl = (
-        f'<b>{raw_lbl}</b>'
+    is_active = val_s > thresholds.ACTIVE_PHASE_MIN_S
+    color = (
+        styles.PHASE_COLORS.get(key, styles.COLOR_TEXT_SUBTLE)
         if is_active
-        else f'<span style="color:#94a3b8">{raw_lbl}</span>'
+        else styles.COLOR_GRID
     )
+    b_color = (
+        _BREAKDOWN_ACTIVE_BORDER_COLOR if is_active else styles.COLOR_BORDER
+    )
+    if is_active:
+      styled_lbl = f'<b>{raw_lbl}</b>'
+    else:
+      styled_lbl = (
+          f'<span style="color:{styles.COLOR_TEXT_INACTIVE}">{raw_lbl}</span>'
+      )
     txt = (
         f' <b>{formatting.fmt_duration(val_s)}</b>'
         f' ({val_s:.1f}s \u2022 {pct:.1f}%)'
         if is_active
-        else ' <span style="color:#94a3b8">0.0s (0.0%)</span>'
+        else (
+            f' <span style="color:{styles.COLOR_TEXT_INACTIVE}">0.0s'
+            ' (0.0%)</span>'
+        )
     )
     hover = (
-        f'<b>{raw_lbl}</b><br><span style="color:#cbd5e1">Duration:</span>'
+        f'<b>{raw_lbl}</b><br><span style="color:{lbl}">Duration:</span>'
         f' <b>{formatting.fmt_duration(val_s)}</b> ({val_s:.2f}s)<br><span'
-        ' style="color:#cbd5e1">Share of Incident MTTR:</span>'
+        f' style="color:{lbl}">Share of Incident MTTR:</span>'
         f' <b>{pct:.1f}%</b>'
     )
     if key == 'lost_progress' and incident.rolled_back_steps > 0:
       hover += (
-          '<br><span style="color:#cbd5e1">Repeated steps:</span>'
+          f'<br><span style="color:{lbl}">Repeated steps:</span>'
           f' <b>{incident.rolled_back_steps}</b>'
       )
     labels_rev.append(styled_lbl)
@@ -1176,20 +1223,20 @@ def build_recovery_breakdown_figure(
     hovers_rev.append(hover)
 
   max_val = max(values_rev) if values_rev else 1.0
-  track_max = max(1.0, max_val * 1.32)
+  track_max = max(1.0, max_val * _BREAKDOWN_TRACK_MAX_FACTOR)
 
   # Subtle background track bars for visual alignment
   fig.add_trace(
       go.Bar(
           y=labels_rev,
-          x=[max(0.5, max_val * 1.02)] * len(labels_rev),
+          x=[max(0.5, max_val * _BREAKDOWN_TRACK_BG_FACTOR)] * len(labels_rev),
           base=0,
           orientation='h',
-          width=0.64,
+          width=_BREAKDOWN_BAR_WIDTH,
           marker=dict(
-              color='#f1f5f9',
+              color=styles.COLOR_TRACK_BG,
               cornerradius=4,
-              line=dict(color='#e2e8f0', width=0.5),
+              line=dict(color=styles.COLOR_GRID, width=0.5),
           ),
           hoverinfo='skip',
           showlegend=False,
@@ -1202,7 +1249,7 @@ def build_recovery_breakdown_figure(
           x=values_rev,
           base=0,
           orientation='h',
-          width=0.64,
+          width=_BREAKDOWN_BAR_WIDTH,
           marker=dict(
               color=colors_rev,
               cornerradius=4,
@@ -1210,7 +1257,7 @@ def build_recovery_breakdown_figure(
           ),
           text=texts_rev,
           textposition='outside',
-          textfont=dict(size=11.5, color='#1e293b'),
+          textfont=dict(size=11.5, color=styles.COLOR_TEXT_DARK),
           cliponaxis=False,
           customdata=hovers_rev,
           hovertemplate='%{customdata}<extra></extra>',
@@ -1220,33 +1267,31 @@ def build_recovery_breakdown_figure(
 
   fig.update_xaxes(
       title=dict(
-          text='Duration (seconds)', font=dict(size=12, color='#475569')
+          text='Duration (seconds)',
+          font=dict(size=12, color=styles.COLOR_TEXT_MUTED),
       ),
-      tickfont=dict(size=11, color='#475569'),
+      tickfont=dict(size=11, color=styles.COLOR_TEXT_MUTED),
       range=[0, track_max],
-      gridcolor='#e2e8f0',
+      gridcolor=styles.COLOR_GRID,
       griddash='dot',
       zeroline=True,
-      zerolinecolor='#94a3b8',
+      zerolinecolor=styles.COLOR_TEXT_INACTIVE,
       zerolinewidth=1.2,
   )
   fig.update_yaxes(
       title='',
       fixedrange=True,
-      tickfont=dict(size=11.5, color='#1e293b'),
+      tickfont=dict(size=11.5, color=styles.COLOR_TEXT_DARK),
   )
   fig.update_layout(
       font=dict(
-          family=(
-              'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,'
-              ' sans-serif'
-          ),
-          color='#0f172a',
+          family=_TIMELINE_FONT_FAMILY,
+          color=styles.COLOR_INK,
       ),
       title=dict(
           text=(
               f'<b>{run_title} \u2014 Recovery Time Breakdown</b> <span'
-              ' style="font-size:12px;color:#475569;font-weight:normal">(Total'
+              f' style="font-size:12px;color:{styles.COLOR_TEXT_MUTED};font-weight:normal">(Total'
               f' MTTR: {formatting.fmt_duration(incident.mttr_s)} /'
               f' {incident.mttr_s:.1f}s \u2022 Time to Recover:'
               f' {formatting.fmt_duration(incident.downtime_s + incident.phases.get("jit_compile_overhead", 0.0))}'
@@ -1255,21 +1300,28 @@ def build_recovery_breakdown_figure(
           ),
           x=0.0,
           xanchor='left',
-          font=dict(size=13.5, color='#0f172a'),
+          font=dict(size=13.5, color=styles.COLOR_INK),
       ),
       barmode='overlay',
       hoverlabel=dict(
-          bgcolor='#0f172a',
-          bordercolor='#334155',
+          bgcolor=styles.COLOR_INK,
+          bordercolor=styles.COLOR_TEXT_SECONDARY,
           font=dict(
-              family='Inter, system-ui, sans-serif', size=12, color='#f8fafc'
+              family=_HOVER_FONT_FAMILY,
+              size=12,
+              color=styles.COLOR_PLOT_BG,
           ),
           align='left',
       ),
-      paper_bgcolor='#ffffff',
-      plot_bgcolor='#f8fafc',
-      margin=dict(t=48, b=42, l=270, r=110),
-      height=365,
+      paper_bgcolor=styles.COLOR_WHITE,
+      plot_bgcolor=styles.COLOR_PLOT_BG,
+      margin=dict(
+          t=_BREAKDOWN_MARGIN_T_PX,
+          b=_BREAKDOWN_MARGIN_B_PX,
+          l=_BREAKDOWN_MARGIN_L_PX,
+          r=_BREAKDOWN_MARGIN_R_PX,
+      ),
+      height=_BREAKDOWN_HEIGHT_PX,
   )
   return fig
 
@@ -1288,7 +1340,11 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
   # Sort segments so containers draw first and sub-events draw on top.
   sorted_segs = sorted(
       segments,
-      key=lambda s: (_Z_ORDER_PRIORITY.get(s.kind, 50), -s.duration_s, s.start),
+      key=lambda s: (
+          _Z_ORDER_PRIORITY.get(s.kind, _DEFAULT_Z_ORDER),
+          -s.duration_s,
+          s.start,
+      ),
   )
 
   # Containers partition the run; sub-events are capped at the end of the
@@ -1302,17 +1358,17 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
 
   def _container_of(seg: builder.Segment) -> Optional[builder.Segment]:
     i = bisect.bisect_right(container_starts, seg.start) - 1
-    if i >= 0 and seg.start < containers[i].end + 1e-3:
+    if i >= 0 and seg.start < containers[i].end + thresholds.TIME_EPSILON_S:
       return containers[i]
     return None
 
-  per_run_legend_map = dict(_OVERVIEW_LEGEND_LABELS)
-  per_run_legend_map[events.EventType.INTERRUPTION] = 'Infra Recovery'
+  per_run_legend_map = {events.EventType.INTERRUPTION: 'Infra Recovery'}
 
   records = []
+  lbl = styles.COLOR_BORDER
   for seg in sorted_segs:
-    style = events.EVENT_STYLE_MAP.get(seg.kind)
-    color = style.color if style else _FALLBACK_COLOR
+    style = styles.EVENT_STYLE_MAP.get(seg.kind)
+    color = style.color if style else styles.FALLBACK_EVENT_COLOR
     is_interruption = seg.kind == events.EventType.INTERRUPTION
     display_title = 'Infra Recovery' if is_interruption else seg.label
 
@@ -1320,7 +1376,9 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
     # Ensure short sub-events remain clickable over wide holding bars.
     is_sub = seg.kind not in _OVERVIEW_KIND_LABELS
     vis_dur = (
-        max(true_dur, total_span * 0.004) if is_sub else max(true_dur, 0.05)
+        max(true_dur, total_span * _SUBEVENT_MIN_VIS_FRACTION)
+        if is_sub
+        else max(true_dur, _CONTAINER_MIN_VIS_S)
     )
     container = _container_of(seg) if is_sub else None
     if seg.kind == events.EventType.DATA_LOADING and (
@@ -1333,28 +1391,29 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
     extra = ''
     if is_interruption:
       extra += (
-          '<br><b style="color:#fca5a5">Detection, Teardown, Infra Recovery</b>'
+          f'<br><b style="color:{_COLOR_INTERRUPTION_ACCENT}">Detection,'
+          ' Teardown, Infra Recovery</b>'
       )
     if 'step_range' in seg.meta:
       s0, s1 = seg.meta['step_range']
       cnt = int(seg.meta.get('count') or (s1 - s0 + 1))
       extra += (
-          f'<br><span style="color:#cbd5e1">Steps:</span> <b>{s0}\u2013{s1}</b>'
+          f'<br><span style="color:{lbl}">Steps:</span> <b>{s0}\u2013{s1}</b>'
           f' ({cnt} total)'
       )
       if cnt > 0 and true_dur > 0:
         extra += (
-            '<br><span style="color:#cbd5e1">Avg step time:</span>'
+            f'<br><span style="color:{lbl}">Avg step time:</span>'
             f' <b>{true_dur / cnt:.2f}s/step</b>'
         )
     if 'last_step' in seg.meta and seg.meta['last_step'] is not None:
       extra += (
-          '<br><span style="color:#cbd5e1">Last step before disruption:</span>'
+          f'<br><span style="color:{lbl}">Last step before disruption:</span>'
           f' {seg.meta["last_step"]}'
       )
     if 'custom_type' in seg.meta:
       extra += (
-          '<br><span style="color:#cbd5e1">Event type:</span>'
+          f'<br><span style="color:{lbl}">Event type:</span>'
           f' {seg.meta["custom_type"]}'
       )
 
@@ -1371,7 +1430,7 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
         'Finish': formatting.to_dt(finish_ts),
         'Color': color,
         'Hover': _hover(seg, extra, title_override=display_title),
-        'ZOrder': _Z_ORDER_PRIORITY.get(seg.kind, 50),
+        'ZOrder': _Z_ORDER_PRIORITY.get(seg.kind, _DEFAULT_Z_ORDER),
     })
 
   df = pd.DataFrame(records)
@@ -1395,33 +1454,30 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
   fig.update_xaxes(
       title=dict(
           text='Time (UTC)',
-          font=dict(size=12, color='#475569'),
+          font=dict(size=12, color=styles.COLOR_TEXT_MUTED),
       ),
-      tickfont=dict(size=11, color='#475569'),
+      tickfont=dict(size=11, color=styles.COLOR_TEXT_MUTED),
       mirror='allticks',
       showspikes=True,
       spikemode='across',
       spikesnap='cursor',
-      spikecolor='#64748b',
+      spikecolor=styles.COLOR_TEXT_SUBTLE,
       spikethickness=1,
       spikedash='dot',
-      gridcolor='#e2e8f0',
+      gridcolor=styles.COLOR_GRID,
       griddash='dot',
-      linecolor='#cbd5e1',
+      linecolor=styles.COLOR_BORDER,
   )
   height = _RUN_TOP_PX + _RUN_PLOT_PX + _RUN_BOTTOM_PX
   fig.update_layout(
       font=dict(
-          family=(
-              'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,'
-              ' sans-serif'
-          ),
-          color='#0f172a',
+          family=_TIMELINE_FONT_FAMILY,
+          color=styles.COLOR_INK,
       ),
       title=dict(
           text=(
               f'<b>{title} \u2014 Continuous Event Timeline</b> <span'
-              ' style="font-size:12px;color:#475569;font-weight:normal">(Total'
+              f' style="font-size:12px;color:{styles.COLOR_TEXT_MUTED};font-weight:normal">(Total'
               f' Span: {formatting.fmt_duration(total_span)} /'
               f' {total_span:.1f}s)</span>'
           ),
@@ -1429,12 +1485,13 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
           x=0.0,
           xanchor='left',
           yanchor='top',
-          font=dict(size=13.5, color='#0f172a'),
+          font=dict(size=13.5, color=styles.COLOR_INK),
       ),
       barmode='overlay',
       yaxis_title='',
       legend_title=dict(
-          text='<b>Event Type</b>', font=dict(size=11.5, color='#334155')
+          text='<b>Event Type</b>',
+          font=dict(size=11.5, color=styles.COLOR_TEXT_SECONDARY),
       ),
       legend=dict(
           orientation='h',
@@ -1442,22 +1499,29 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
           y=1 + _RUN_LEGEND_GAP_PX / _RUN_PLOT_PX,
           xanchor='left',
           x=0,
-          bgcolor='rgba(248, 250, 252, 0.92)',
-          bordercolor='#e2e8f0',
+          bgcolor=_COLOR_LEGEND_BG,
+          bordercolor=styles.COLOR_GRID,
           borderwidth=1,
-          font=dict(size=11.5, color='#334155'),
+          font=dict(size=11.5, color=styles.COLOR_TEXT_SECONDARY),
       ),
       hoverlabel=dict(
-          bgcolor='#0f172a',
-          bordercolor='#334155',
+          bgcolor=styles.COLOR_INK,
+          bordercolor=styles.COLOR_TEXT_SECONDARY,
           font=dict(
-              family='Inter, system-ui, sans-serif', size=12, color='#f8fafc'
+              family=_HOVER_FONT_FAMILY,
+              size=12,
+              color=styles.COLOR_PLOT_BG,
           ),
           align='left',
       ),
-      margin=dict(t=_RUN_TOP_PX, b=_RUN_BOTTOM_PX, l=115, r=25),
-      paper_bgcolor='#ffffff',
-      plot_bgcolor='#f8fafc',
+      margin=dict(
+          t=_RUN_TOP_PX,
+          b=_RUN_BOTTOM_PX,
+          l=_RUN_MARGIN_L_PX,
+          r=_RUN_MARGIN_R_PX,
+      ),
+      paper_bgcolor=styles.COLOR_WHITE,
+      plot_bgcolor=styles.COLOR_PLOT_BG,
       height=height,
       # Read by static/fit_legend.js.
       meta=dict(
@@ -1470,7 +1534,7 @@ def build_figure(segments: list[builder.Segment], title: str) -> go.Figure:
   )
   fig.update_yaxes(
       fixedrange=True,
-      tickfont=dict(size=12, color='#1e293b'),
-      linecolor='#cbd5e1',
+      tickfont=dict(size=12, color=styles.COLOR_TEXT_DARK),
+      linecolor=styles.COLOR_BORDER,
   )
   return fig

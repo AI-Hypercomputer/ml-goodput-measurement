@@ -26,15 +26,10 @@ from cloud_goodput.ml_goodput_measurement.timeline import builder
 from cloud_goodput.ml_goodput_measurement.timeline import report_builder
 from cloud_goodput.ml_goodput_measurement.timeline import report_model
 from cloud_goodput.ml_goodput_measurement.timeline import templating
-from cloud_goodput.ml_goodput_measurement.timeline.figures import timeline as timeline_figures
+from cloud_goodput.ml_goodput_measurement.timeline.constants import styles
 import markupsafe
 import pandas as pd
 import plotly.graph_objects as go
-
-# The chip and bar color of a recovery sub-phase without a PHASE_COLORS entry,
-# and of one that took no time (base.css --accent and --border).
-_DEFAULT_PHASE_COLOR = '#1a73e8'
-_INACTIVE_PHASE_COLOR = '#dadce0'
 
 
 def _figure_div(
@@ -69,9 +64,9 @@ def _summary_html_or_warn(
         templating.render(
             'timeline_summary.html.j2',
             summary=summary,
-            phase_colors=timeline_figures.PHASE_COLORS,
-            default_phase_color=_DEFAULT_PHASE_COLOR,
-            inactive_phase_color=_INACTIVE_PHASE_COLOR,
+            phase_colors=styles.PHASE_COLORS,
+            default_phase_color=styles.DEFAULT_PHASE_COLOR,
+            inactive_phase_color=styles.INACTIVE_PHASE_COLOR,
         )
     )
   except Exception as e:  # pylint: disable=broad-exception-caught

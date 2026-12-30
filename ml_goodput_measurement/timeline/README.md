@@ -8,11 +8,15 @@ puts several workloads side by side.
 ![Workload overview: runs, recoveries and step times](../../docs/images/timeline-overview.png)
 
 *Synthetic data. The images in this README are rendered from
-[synthetic logs](../../docs/images/synthetic_logs/README.md).*
+[synthetic logs](../../docs/images/synthetic_logs/README.md). You can also open
+an [interactive HTML example](https://html-preview.github.io/?url=https://github.com/AI-Hypercomputer/ml-goodput-measurement/blob/main/docs/examples/elastic_gcs_timeline.html)
+directly in your browser (or download
+[`docs/examples/elastic_gcs_timeline.html`](../../docs/examples/elastic_gcs_timeline.html)
+to open offline).*
 
 ## Install
 
-```
+```bash
 python -m venv goodput-timeline
 source goodput-timeline/bin/activate
 pip install "ml-goodput-measurement[timeline]"
@@ -30,7 +34,7 @@ at the end).
 
 ## Confirm Goodput logs exist for the workload and project of interest.
 
-```
+```bash
 export PROJECT=my-gcp-project
 python -m ml_goodput_measurement.timeline --command=list --project_id=$PROJECT
 ```
@@ -42,7 +46,7 @@ Logging only returns the last 24 hours of logs. The logs are cached, so running
 it again, e.g. for a narrower time range, does not read Cloud Logging again;
 `--refresh_cache` reads them again, e.g. for a job that is still running.
 
-```
+```bash
 export PROJECT=my-gcp-project
 export WORKLOAD=resize-4x1k-2
 export START=2026-01-23T15:45:06-08:00
@@ -62,7 +66,7 @@ python -m ml_goodput_measurement.timeline --command=export \
 or from a cache file (see "Log cache"), without querying Cloud Logging. The
 workload id defaults to the file name.
 
-```
+```bash
 python -m ml_goodput_measurement.timeline --command=export \
 --entries_path=outputs/cache/${WORKLOAD}.json \
 --output_path=outputs/timeline/${WORKLOAD}_timeline.html
@@ -152,7 +156,7 @@ Without `model` and `shape`, other workloads can end up in the wrong group.
 Compare the workloads of a config. `--compare_csv_path` also writes the table
 as a CSV file:
 
-```
+```bash
 python -m ml_goodput_measurement.timeline \
   --command=compare \
   --compare_config=comparison_grouped.json \
@@ -164,7 +168,7 @@ When `--output_path` or `--compare_csv_path` is a directory, or `--output_path`
 is not given, the file is named `comparison_<yyyymmddhhmm>.html` or `.csv`
 after the current time, so every run keeps its output:
 
-```
+```bash
 python -m ml_goodput_measurement.timeline \
   --command=compare \
   --compare_config=comparison_grouped.json \
@@ -187,7 +191,7 @@ Other flags:
 One model and scale. Without `"baseline": true`, the baseline is the first
 workload with recovery incidents:
 
-```
+```json
 {
   "title": "Recovery modes: Llama-3.1-405B on 4x1k TPU7x",
   "project_id": "my-gcp-project",
@@ -209,7 +213,7 @@ Several models and scales, each group with its own baseline. `groups` sets the
 order of the groups and a description for each; a group name is the model and
 the scale joined by " · ":
 
-```
+```json
 {
   "title": "Pathways elasticity vs. McJAX baselines on TPU7x",
   "project_id": "my-gcp-project",
@@ -246,7 +250,7 @@ workload is not looked up, so set its `model` and `shape`. Files in
 `outputs/cache` are replaced when the logs are read again, so copy the ones to
 keep, e.g. to `saved_logs/`:
 
-```
+```json
 {
   "title": "Recovery modes from saved logs",
   "workloads": [

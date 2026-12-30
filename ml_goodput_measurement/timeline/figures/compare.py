@@ -19,25 +19,37 @@ from typing import Any, Sequence
 
 from cloud_goodput.ml_goodput_measurement.timeline import compare_data
 from cloud_goodput.ml_goodput_measurement.timeline import formatting
-from cloud_goodput.ml_goodput_measurement.timeline import metrics
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases
+from cloud_goodput.ml_goodput_measurement.timeline.constants import styles
 import plotly.graph_objects as go
 
 _FONT = (
     '"Google Sans", Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI",'
     ' sans-serif'
 )
+_COLOR_COMPARE_GRID = '#eef2f7'
+_DEFAULT_WIDTH_PX = 1150
 # Panel A labels a segment with its time from this fraction of the largest
 # MTTR in the chart on.
 _MIN_VALUE_LABEL_FRACTION = 0.06
 # Panel B labels a segment with its share of MTTR from this percentage on.
 _MIN_SHARE_LABEL_PCT = 3.0
+_UNIT_SECONDS_MAX = 120
+_UNIT_MINUTES_MAX = 3 * 3600
+_BAR_WIDTH = 0.62
+_X_HEADROOM_FACTOR = 1.14
+_ROW_HEIGHT_PX = 58
+_PANEL_GAP_PX = 80
+_RIGHT_MARGIN_PX = 90
+_LABEL_MIN_W_PX = 240
+_LABEL_MAX_W_PX = 500
 
 
 def _pick_unit(max_seconds: float) -> tuple[str, float, str]:
   """Returns (suffix, divisor, name) of the chart unit for the largest MTTR."""
-  if max_seconds < 120:
+  if max_seconds < _UNIT_SECONDS_MAX:
     return 's', 1.0, 'seconds'
-  if max_seconds < 3 * 3600:
+  if max_seconds < _UNIT_MINUTES_MAX:
     return 'm', 60.0, 'minutes'
   return 'h', 3600.0, 'hours'
 
@@ -46,15 +58,15 @@ def _esc(text: Any) -> str:
   return html.escape(str(text), quote=False)
 
 
-_HOVER_MUTED = '<span style="color:#cbd5e1">'
+_HOVER_MUTED = f'<span style="color:{styles.COLOR_BORDER}">'
 _HOVER_RULE = (
-    '<span'
-    ' style="color:#475569">\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500</span>'
+    f'<span style="color:{styles.COLOR_TEXT_MUTED}">'
+    '\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500</span>'
 )
 
 
 def _group_hover(
-    summary: compare_data.WorkloadSummary, group: compare_data.PhaseGroup
+    summary: compare_data.WorkloadSummary, group: phases.PhaseGroup
 ) -> str:
   """Hover text for one phase-group bar segment.
 
@@ -86,7 +98,7 @@ def _group_hover(
     phase_mean_s = float(stats.get('mean', 0.0))
     pct = phase_mean_s / mttr_s * 100.0 if mttr_s > 0 else 0.0
     line = (
-        f'{_HOVER_MUTED}{_esc(metrics.RECOVERY_PHASE_LABELS[phase])}:</span>'
+        f'{_HOVER_MUTED}{_esc(phases.RECOVERY_PHASE_LABELS[phase])}:</span>'
         f' {formatting.fmt_duration(phase_mean_s)} ({pct:.1f}%)'
     )
     if summary.num_incidents > 1 and phase_mean_s > 0:
@@ -117,7 +129,8 @@ def _row_label(title: str, subline_parts: Sequence[str]) -> str:
   subline = ' \u00b7 '.join(_esc(p) for p in subline_parts if p)
   return (
       f'<b>{_esc(title)}</b><br>'
-      f'<span style="font-size:11px;color:#64748b">{subline}</span>'
+      f'<span style="font-size:11px;color:{styles.COLOR_TEXT_SUBTLE}">'
+      f'{subline}</span>'
   )
 
 
@@ -125,7 +138,7 @@ def build_comparison_figure(
     summaries: Sequence[compare_data.WorkloadSummary],
     title: str = '',
     subtitle: str = '',
-    width: int = 1150,
+    width: int = _DEFAULT_WIDTH_PX,
 ) -> go.Figure:
   """Builds the two-panel cross-run recovery chart.
 
@@ -179,11 +192,16 @@ def build_comparison_figure(
       len(' \u00b7 '.join(p for p in sub if p))
       for sub in sublines_a + sublines_b
   )
-  label_w = int(min(500, max(240, longest_title * 7.8, longest_sub * 6.0) + 24))
-  right = 90
-  row_h = 58
+  label_w = int(
+      min(
+          _LABEL_MAX_W_PX,
+          max(_LABEL_MIN_W_PX, longest_title * 7.8, longest_sub * 6.0) + 24,
+      )
+  )
+  right = _RIGHT_MARGIN_PX
+  row_h = _ROW_HEIGHT_PX
   panel_h = n * row_h
-  gap = 80
+  gap = _PANEL_GAP_PX
   footnotes = list(
       dict.fromkeys(
           f'{marker} {s.note}'
@@ -208,20 +226,22 @@ def build_comparison_figure(
       insidetextanchor='middle',
       textangle=0,
       constraintext='inside',
-      textfont=dict(color='#ffffff', size=12),
+      textfont=dict(color=styles.COLOR_WHITE, size=12),
   )
   min_label = _MIN_VALUE_LABEL_FRACTION * max_mttr / divisor  # Chart units.
-  for group in compare_data.PHASE_GROUPS:
+  for group in phases.PHASE_GROUPS:
     hovers = [_group_hover(s, group) for s in summaries]
     shares = [s.group_share_pct(group) for s in summaries]
     values = [s.group_mean_s(group) / divisor for s in summaries]
     common = dict(
         orientation='h',
         y=ys,
-        width=0.62,
+        width=_BAR_WIDTH,
         name=group.label,
         legendgroup=group.key,
-        marker=dict(color=group.color, line=dict(color='#ffffff', width=0.8)),
+        marker=dict(
+            color=group.color, line=dict(color=styles.COLOR_WHITE, width=0.8)
+        ),
         customdata=hovers,
         hovertemplate='%{customdata}<extra></extra>',
     )
@@ -249,7 +269,8 @@ def build_comparison_figure(
             # Segments below _MIN_SHARE_LABEL_PCT are too narrow for a label;
             # their value is in the hover.
             text=[
-                f'{v:.0f}%' if v >= _MIN_SHARE_LABEL_PCT else '' for v in shares
+                f'{v:.0f}%' if v >= _MIN_SHARE_LABEL_PCT else ''
+                for v in shares
             ],
             **inside_text,
             **common,
@@ -270,7 +291,7 @@ def build_comparison_figure(
               yanchor='middle',
               align='left',
               showarrow=False,
-              font=dict(size=13, color='#0f172a'),
+              font=dict(size=13, color=styles.COLOR_INK),
           )
       )
     if s.num_incidents:
@@ -284,7 +305,7 @@ def build_comparison_figure(
               xanchor='left',
               xshift=6,
               showarrow=False,
-              font=dict(size=12.5, color='#0f172a'),
+              font=dict(size=12.5, color=styles.COLOR_INK),
           )
       )
     else:
@@ -298,7 +319,7 @@ def build_comparison_figure(
                 text='<i>No recovery incidents</i>',
                 xanchor='left',
                 showarrow=False,
-                font=dict(size=12, color='#94a3b8'),
+                font=dict(size=12, color=styles.COLOR_TEXT_INACTIVE),
             )
         )
   panel_titles = (
@@ -306,14 +327,16 @@ def build_comparison_figure(
           1.0,
           (
               '<b>A \u00b7 Mean recovery per incident</b> <span'
-              f' style="color:#64748b">({unit_name}, linear scale)</span>'
+              f' style="color:{styles.COLOR_TEXT_SUBTLE}">({unit_name}, linear'
+              ' scale)</span>'
           ),
       ),
       (
           dom_b_top,
           (
               '<b>B \u00b7 Where the recovery time goes</b> <span'
-              ' style="color:#64748b">(share of MTTR)</span>'
+              f' style="color:{styles.COLOR_TEXT_SUBTLE}">(share of'
+              ' MTTR)</span>'
           ),
       ),
   )
@@ -329,7 +352,7 @@ def build_comparison_figure(
             xanchor='left',
             yanchor='bottom',
             showarrow=False,
-            font=dict(size=13.5, color='#0f172a'),
+            font=dict(size=13.5, color=styles.COLOR_INK),
         )
     )
   for k, note in enumerate(footnotes):
@@ -340,7 +363,10 @@ def build_comparison_figure(
             yref='paper',
             y=0,
             yshift=-14 - 18 * k,
-            text=f'<span style="color:#64748b">{_esc(note)}</span>',
+            text=(
+                f'<span style="color:{styles.COLOR_TEXT_SUBTLE}">'
+                f'{_esc(note)}</span>'
+            ),
             xanchor='left',
             yanchor='top',
             showarrow=False,
@@ -351,10 +377,11 @@ def build_comparison_figure(
   title_text = f'<b>{_esc(title or f"Recovery anatomy across {n} runs")}</b>'
   if subtitle:
     title_text += (
-        '<br><span style="font-size:13px;color:#64748b;font-weight:normal">'
+        '<br><span'
+        f' style="font-size:13px;color:{styles.COLOR_TEXT_SUBTLE};font-weight:normal">'
         f'{_esc(subtitle)}</span>'
     )
-  x_max = max_mttr / divisor * 1.14 if max_mttr > 0 else 1.0
+  x_max = max_mttr / divisor * _X_HEADROOM_FACTOR if max_mttr > 0 else 1.0
   hidden_axis = dict(
       showticklabels=False, showgrid=False, zeroline=False, fixedrange=True
   )
@@ -364,7 +391,7 @@ def build_comparison_figure(
       height=height,
       autosize=False,
       margin=dict(l=label_w, r=right, t=top, b=bottom),
-      font=dict(family=_FONT, color='#0f172a'),
+      font=dict(family=_FONT, color=styles.COLOR_INK),
       title=dict(
           text=title_text,
           xref='container',
@@ -373,7 +400,7 @@ def build_comparison_figure(
           yref='container',
           y=1 - 14 / height,
           yanchor='top',
-          font=dict(size=19, color='#0f172a'),
+          font=dict(size=19, color=styles.COLOR_INK),
       ),
       legend=dict(
           orientation='h',
@@ -385,7 +412,7 @@ def build_comparison_figure(
           yref='paper',
           y=1 + 38 / plot_h,
           yanchor='bottom',
-          font=dict(size=12, color='#334155'),
+          font=dict(size=12, color=styles.COLOR_TEXT_SECONDARY),
           traceorder='normal',
       ),
       xaxis=dict(
@@ -394,10 +421,10 @@ def build_comparison_figure(
           range=[0, x_max],
           ticksuffix=unit,
           showgrid=True,
-          gridcolor='#eef2f7',
+          gridcolor=_COLOR_COMPARE_GRID,
           zeroline=False,
           fixedrange=True,
-          tickfont=dict(size=11, color='#64748b'),
+          tickfont=dict(size=11, color=styles.COLOR_TEXT_SUBTLE),
       ),
       yaxis=dict(
           domain=[dom_a_bottom, 1],
@@ -414,12 +441,16 @@ def build_comparison_figure(
       ),
       annotations=annotations,
       hoverlabel=dict(
-          bgcolor='#0f172a',
-          bordercolor='#334155',
-          font=dict(family=_FONT, size=12, color='#f8fafc'),
+          bgcolor=styles.COLOR_INK,
+          bordercolor=styles.COLOR_TEXT_SECONDARY,
+          font=dict(
+              family=_FONT,
+              size=12,
+              color=styles.COLOR_PLOT_BG,
+          ),
           align='left',
       ),
-      paper_bgcolor='#ffffff',
-      plot_bgcolor='#ffffff',
+      paper_bgcolor=styles.COLOR_WHITE,
+      plot_bgcolor=styles.COLOR_WHITE,
   )
   return fig

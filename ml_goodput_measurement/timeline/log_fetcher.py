@@ -19,19 +19,23 @@ import datetime
 import re
 import time
 from typing import Any, Optional
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 import google.cloud.logging
 import google.cloud.logging_v2.services.logging_service_v2
 import google.cloud.logging_v2.types
 
 _WORKLOAD_ID_RE = re.compile(r'^[\w\-]+$')
 
-# Waits (seconds) before retrying a Cloud Logging read that hit the read
-# quota (60 entries.list requests per minute per project).
-QUOTA_RETRY_WAITS_S = (5, 10, 20)
-
 # The Cloud Logging client library adds an entry with only this payload key
 # (its name and version) to the goodput logs; it has no goodput data.
 _NO_DIAGNOSTIC_FILTER = 'NOT jsonPayload."logging.googleapis.com/diagnostic":*'
+
+# Cloud Logging API paging and retry limits.
+_CLOUD_LOGGING_PAGE_SIZE = 1000
+_JOBSET_AUDIT_PAGE_SIZE = 50
+_JOBSET_AUDIT_MAX_RESULTS = 200
+_FETCH_ALL_MAX_RETRIES = 5
+_FETCH_ALL_RETRY_BASE_S = 5
 
 
 def check_workload_id(workload_id: str) -> None:
@@ -123,7 +127,7 @@ def fetch_log_entries(
       resource_names=[f'projects/{project_id}'],
       filter=' AND '.join(filters),
       order_by=google.cloud.logging.ASCENDING,
-      page_size=1000,
+      page_size=_CLOUD_LOGGING_PAGE_SIZE,
   )
   log_entry = google.cloud.logging_v2.types.LogEntry
   entries = []
@@ -145,7 +149,7 @@ def _list_page(
     client: Any, request: Any, workload_id: str, page_number: int
 ) -> Any:
   """One entries.list request; waits and retries it on quota errors."""
-  for attempt, wait_s in enumerate(QUOTA_RETRY_WAITS_S, start=1):
+  for attempt, wait_s in enumerate(thresholds.QUOTA_RETRY_WAITS_S, start=1):
     try:
       # Only the first page of the returned pager is used: one request.
       return client.list_log_entries(request=request)
@@ -155,7 +159,7 @@ def _list_page(
       print(
           f'  {workload_id}: Cloud Logging quota exceeded on page'
           f' {page_number}; retrying it in {wait_s}s'
-          f' ({attempt}/{len(QUOTA_RETRY_WAITS_S)}).'
+          f' ({attempt}/{len(thresholds.QUOTA_RETRY_WAITS_S)}).'
       )
       time.sleep(wait_s)
   return client.list_log_entries(request=request)
@@ -225,8 +229,8 @@ def fetch_jobset_create(
   for entry in client.list_entries(
       filter_=' AND '.join(filters),
       order_by=google.cloud.logging.DESCENDING,
-      page_size=50,
-      max_results=200,
+      page_size=_JOBSET_AUDIT_PAGE_SIZE,
+      max_results=_JOBSET_AUDIT_MAX_RESULTS,
   ):
     proto = entry.to_api_repr().get('protoPayload') or {}
     name = str(proto.get('resourceName', '')).rsplit('/', 1)[-1]
@@ -265,7 +269,7 @@ def fetch_all_logs(
       iterator = client.list_entries(
           filter_=' AND '.join(filters),
           order_by=google.cloud.logging.ASCENDING,
-          page_size=1000,
+          page_size=_CLOUD_LOGGING_PAGE_SIZE,
           page_token=page_token,
       )
 
@@ -289,10 +293,13 @@ def fetch_all_logs(
       break  # Done iterating all pages
     except Exception as e:
       if 'RateLimitExceeded' in str(e) or '429' in str(e) or 'Quota' in str(e):
-        if retries > 5:
-          print('Giving up after 5 retries due to quota issues...')
+        if retries > _FETCH_ALL_MAX_RETRIES:
+          print(
+              f'Giving up after {_FETCH_ALL_MAX_RETRIES} retries due'
+              ' to quota issues...'
+          )
           raise e
-        sleep_time = (2**retries) * 5
+        sleep_time = (2**retries) * _FETCH_ALL_RETRY_BASE_S
         print(f'Hit Cloud Logging Quota limit. Retrying in {sleep_time}s...')
         time.sleep(sleep_time)
         retries += 1

@@ -27,6 +27,7 @@ from cloud_goodput.ml_goodput_measurement.timeline import compare_data
 from cloud_goodput.ml_goodput_measurement.timeline import event_parser
 from cloud_goodput.ml_goodput_measurement.timeline import log_fetcher
 from cloud_goodput.ml_goodput_measurement.timeline import renderer
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 
 FLAGS = flags.FLAGS
 flags.DEFINE_enum(
@@ -89,7 +90,7 @@ flags.DEFINE_bool(
 )
 flags.DEFINE_integer(
     'compare_parallel_fetches',
-    4,
+    thresholds.DEFAULT_COMPARE_PARALLEL_FETCHES,
     'compare: number of workloads whose logs are fetched at the same time.'
     ' Use 1 to fetch them one by one.',
     lower_bound=1,

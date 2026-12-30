@@ -73,8 +73,8 @@ class PhaseRow:
   """A recovery sub-phase row of the Per-Recovery Incident Breakdown table.
 
   Attributes:
-    key: The phase, see metrics.RECOVERY_PHASE_ORDER.
-    label: The phase's name, see metrics.RECOVERY_PHASE_LABELS.
+    key: The phase, see constants.phases.RECOVERY_PHASE_ORDER.
+    label: The phase's name, see constants.phases.RECOVERY_PHASE_LABELS.
     mean_s: The mean duration across the incidents.
     min_s: The shortest duration.
     max_s: The longest duration.
@@ -101,7 +101,8 @@ class Recovery:
     max_mttr_s: The longest MTTR of an incident.
     mean_lost_progress_s: The mean lost progress per incident.
     mean_rolled_back_steps: The mean number of repeated steps per incident.
-    phases: One row per recovery sub-phase, in metrics.RECOVERY_PHASE_ORDER.
+    phases: One row per recovery sub-phase, in
+      constants.phases.RECOVERY_PHASE_ORDER.
   """
 
   num_incidents: int

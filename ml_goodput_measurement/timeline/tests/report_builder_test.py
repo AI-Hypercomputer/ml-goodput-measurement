@@ -23,6 +23,7 @@ from cloud_goodput.ml_goodput_measurement.timeline import event_parser
 from cloud_goodput.ml_goodput_measurement.timeline import metrics
 from cloud_goodput.ml_goodput_measurement.timeline import report_builder
 from cloud_goodput.ml_goodput_measurement.timeline import report_model
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases as phase_constants
 
 # A run of 10s steps 0-2, without disruptions.
 _NO_DISRUPTION_ENTRIES = [
@@ -119,9 +120,9 @@ class BuildTimelineReportTest(absltest.TestCase):
     self.assertEqual(summary.mttr_s, timeline_metrics['mttr'])
     self.assertEqual(summary.downtime_s, summary.mttr_s)
     self.assertEqual(summary.recovery.num_incidents, 0)
-    self.assertEqual(
+    self.assertSequenceEqual(
         [p.key for p in summary.recovery.phases],
-        metrics.RECOVERY_PHASE_ORDER,
+        phase_constants.RECOVERY_PHASE_ORDER,
     )
     self.assertFalse(any(p.is_active for p in summary.recovery.phases))
 
@@ -152,10 +153,12 @@ class BuildTimelineReportTest(absltest.TestCase):
     self.assertAlmostEqual(recovery.mean_rolled_back_steps, 2.0)
 
     phases = {p.key: p for p in recovery.phases}
-    self.assertEqual(list(phases), metrics.RECOVERY_PHASE_ORDER)
+    self.assertSequenceEqual(
+        list(phases), phase_constants.RECOVERY_PHASE_ORDER
+    )
     teardown = phases['fault_detection_teardown']
     self.assertEqual(
-        teardown.label, metrics.RECOVERY_PHASE_LABELS[teardown.key]
+        teardown.label, phase_constants.RECOVERY_PHASE_LABELS[teardown.key]
     )
     self.assertAlmostEqual(teardown.mean_s, 2.0)
     self.assertAlmostEqual(teardown.min_s, 2.0)

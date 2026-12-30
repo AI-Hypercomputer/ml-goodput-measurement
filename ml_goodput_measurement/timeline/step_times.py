@@ -26,13 +26,7 @@ import collections
 import dataclasses
 from typing import Optional, Sequence
 
-# A delta between consecutive steps that is this long or longer is not a step
-# time: it spans an interruption, a slow recovery or a stall.
-MAX_STEP_DELTA_S = 600.0
-
-# A step with fewer active slices only has an expected time when at least this
-# many steps ran with the same slice counts; see Baseline.
-MIN_STEPS_FOR_EXPECTED = 5
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 
 # Elastic slice count reports, (timestamp, active, available, total), by time;
 # see event_parser.ParsedLogs.elastic_slice_counts.
@@ -71,7 +65,7 @@ def consecutive_step_deltas(
   deltas = []
   for (s_prev, t_prev), (s_curr, t_curr) in zip(steps, steps[1:]):
     d = t_curr - t_prev
-    if s_curr == s_prev + 1 and 0 < d < MAX_STEP_DELTA_S:
+    if s_curr == s_prev + 1 and 0 < d < thresholds.MAX_STEP_DELTA_S:
       deltas.append(StepDelta(step=s_prev, start=t_prev, delta_s=d))
   return deltas
 
@@ -135,7 +129,10 @@ class Baseline:
     self._expected = {
         slices: lower_median(times)
         for slices, times in by_slices.items()
-        if slices[0] < slices[1] and len(times) >= MIN_STEPS_FOR_EXPECTED
+        if (
+            slices[0] < slices[1]
+            and len(times) >= thresholds.MIN_STEPS_FOR_EXPECTED
+        )
     }
 
   def _in_effect(

@@ -30,8 +30,9 @@ from cloud_goodput.ml_goodput_measurement.timeline import compare
 from cloud_goodput.ml_goodput_measurement.timeline import compare_data
 from cloud_goodput.ml_goodput_measurement.timeline import compare_model
 from cloud_goodput.ml_goodput_measurement.timeline import formatting
-from cloud_goodput.ml_goodput_measurement.timeline import metrics
 from cloud_goodput.ml_goodput_measurement.timeline import templating
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases as phase_constants
+from cloud_goodput.ml_goodput_measurement.timeline.constants import styles
 from cloud_goodput.ml_goodput_measurement.timeline.figures import compare as compare_figures
 
 # One run with steps 0-2, then a single run, no interruption.
@@ -193,10 +194,17 @@ _PATHWAYS_CREATE = _jobset_create(
 class PhaseGroupTest(absltest.TestCase):
 
   def test_groups_cover_every_phase_once(self):
-    phases = [p for g in compare_data.PHASE_GROUPS for p in g.phases]
-    self.assertCountEqual(phases, metrics.RECOVERY_PHASE_ORDER)
-    keys = [g.key for g in compare_data.PHASE_GROUPS]
+    phases = [p for g in phase_constants.PHASE_GROUPS for p in g.phases]
+    self.assertCountEqual(phases, phase_constants.RECOVERY_PHASE_ORDER)
+    keys = [g.key for g in phase_constants.PHASE_GROUPS]
     self.assertLen(set(keys), len(keys))
+
+  def test_phase_constants_are_consistent(self):
+    expected_phases = set(phase_constants.RECOVERY_PHASE_ORDER)
+    self.assertEqual(
+        set(phase_constants.RECOVERY_PHASE_LABELS), expected_phases
+    )
+    self.assertEqual(set(styles.PHASE_COLORS), expected_phases)
 
 
 class SpecTest(absltest.TestCase):
@@ -961,12 +969,12 @@ class SummaryTest(absltest.TestCase):
     self.assertAlmostEqual(s.mean_mttr_s, 65.0)
     self.assertAlmostEqual(s.mean_time_to_recover_s, 45.0)
     self.assertAlmostEqual(s.mean_lost_progress_s, 20.0)
-    for group in compare_data.PHASE_GROUPS:
+    for group in phase_constants.PHASE_GROUPS:
       self.assertAlmostEqual(
           s.group_mean_s(group), _EXPECTED_GROUP_MEANS[group.key]
       )
     self.assertAlmostEqual(
-        sum(s.group_share_pct(g) for g in compare_data.PHASE_GROUPS), 100.0
+        sum(s.group_share_pct(g) for g in phase_constants.PHASE_GROUPS), 100.0
     )
     self.assertIsNotNone(s.goodput_pct)
     self.assertBetween(s.goodput_pct, 0.0, 100.0)
@@ -990,7 +998,7 @@ class SummaryTest(absltest.TestCase):
     self.assertEqual(s.num_incidents, 0)
     self.assertAlmostEqual(s.goodput_pct, 75.0)
     self.assertEqual(s.mean_time_to_recover_s, 0.0)
-    for group in compare_data.PHASE_GROUPS:
+    for group in phase_constants.PHASE_GROUPS:
       self.assertEqual(s.group_share_pct(group), 0.0)
 
   def test_goodput_unavailable(self):
@@ -1091,7 +1099,7 @@ class RenderTest(absltest.TestCase):
 
   def test_scaled_workload_doubles_every_group(self):
     base, scaled, _ = self.summaries
-    for group in compare_data.PHASE_GROUPS:
+    for group in phase_constants.PHASE_GROUPS:
       self.assertAlmostEqual(
           scaled.group_mean_s(group), 2 * base.group_mean_s(group)
       )
@@ -1247,7 +1255,7 @@ class RenderTest(absltest.TestCase):
     share = compare_model.phase_share(restart)
     self.assertEqual(
         [seg.group for seg in share.segments],
-        [g.key for g in compare_data.PHASE_GROUPS],
+        [g.key for g in phase_constants.PHASE_GROUPS],
     )
     self.assertAlmostEqual(sum(seg.width_pct for seg in share.segments), 100.0)
     self.assertEqual(
@@ -1261,7 +1269,7 @@ class RenderTest(absltest.TestCase):
         ' 9%\u00a0Ckpt \u00b7 20%\u00a0XLA \u00b7 31%\u00a0Lost</div>',
         share_html,
     )
-    for g in compare_data.PHASE_GROUPS:
+    for g in phase_constants.PHASE_GROUPS:
       self.assertIn(f'background:{g.color}"', share_html)
     self.assertIsNone(compare_model.phase_share(single))
     self.assertEqual(
@@ -1353,7 +1361,7 @@ class RenderTest(absltest.TestCase):
     )
     infra = table.rows[0]
     self.assertEqual(infra.label, 'Slice Wait / Infra Recovery')
-    self.assertEqual(infra.group, compare_data.PHASE_GROUPS[0].key)
+    self.assertEqual(infra.group, phase_constants.PHASE_GROUPS[0].key)
     self.assertEqual(infra.kind, 'phase')
     self.assertEqual(
         infra.cells,
@@ -1368,11 +1376,11 @@ class RenderTest(absltest.TestCase):
     )
     self.assertEqual(total.cells[0], compare_model.BreakdownCell('1.1m'))
     table = compare_model.phase_table([restart], [''])
-    self.assertLen(table.rows, len(metrics.RECOVERY_PHASE_ORDER) + 2)
+    self.assertLen(table.rows, len(phase_constants.RECOVERY_PHASE_ORDER) + 2)
     # Every sub-phase is in a phase group.
     self.assertContainsSubset(
         {r.group for r in table.rows[:-2]},
-        {g.key for g in compare_data.PHASE_GROUPS},
+        {g.key for g in phase_constants.PHASE_GROUPS},
     )
     self.assertEqual(
         [(r.kind, r.label) for r in table.rows[-2:]],
@@ -1390,7 +1398,7 @@ class RenderTest(absltest.TestCase):
         columns=(),
         rows=(
             compare_model.BreakdownRow(
-                'New phase', cells=(), group=compare_model.UNGROUPED
+                'New phase', cells=(), group=phase_constants.UNGROUPED_PHASE_KEY
             ),
         ),
     )
@@ -1576,10 +1584,10 @@ class RenderTest(absltest.TestCase):
         self.summaries, title='Recovery anatomy', subtitle='Mean per incident'
     )
     bars = [t for t in fig.data if t.type == 'bar']
-    self.assertLen(bars, 2 * len(compare_data.PHASE_GROUPS))
+    self.assertLen(bars, 2 * len(phase_constants.PHASE_GROUPS))
     self.assertEqual(
         [t.name for t in bars if t.showlegend is not False],
-        [g.label for g in compare_data.PHASE_GROUPS],
+        [g.label for g in phase_constants.PHASE_GROUPS],
     )
     panel_a = [t for t in bars if t.xaxis == 'x']
     panel_b = [t for t in bars if t.xaxis == 'x2']
@@ -1658,9 +1666,9 @@ class RenderTest(absltest.TestCase):
         '<b>Groups</b>: workloads with the same model and scale form a group,',
         page,
     )
-    for label in metrics.RECOVERY_PHASE_LABELS.values():
+    for label in phase_constants.RECOVERY_PHASE_LABELS.values():
       self.assertIn(html.escape(label, quote=False), page)
-    for group in compare_data.PHASE_GROUPS:
+    for group in phase_constants.PHASE_GROUPS:
       self.assertIn(html.escape(group.label, quote=False), page)
     # Phase 10 is Lost Progress, as on the timeline page and in the CSV.
     self.assertIn('<th>Lost Progress (Phase 10)</th>', page)
@@ -1856,7 +1864,7 @@ class RenderTest(absltest.TestCase):
     )
     positions = [page.index(p) for p in parts]
     self.assertEqual(positions, sorted(positions))
-    for g in compare_data.PHASE_GROUPS:
+    for g in phase_constants.PHASE_GROUPS:
       label = html.escape(g.label, quote=False)
       self.assertIn(
           f'<span class="leg-dot" style="background:{g.color}"></span>{label}',
@@ -1911,14 +1919,14 @@ class RenderTest(absltest.TestCase):
     self.assertAlmostEqual(
         sum(
             float(rows[0][f'group_{g.key}_mean_s'])
-            for g in compare_data.PHASE_GROUPS
+            for g in phase_constants.PHASE_GROUPS
         ),
         65.0,
         places=2,
     )
     self.assertAlmostEqual(float(rows[1]['group_lost_mean_s']), 40.0)
     self.assertEqual(rows[2]['num_incidents'], '0')
-    for phase in metrics.RECOVERY_PHASE_ORDER:
+    for phase in phase_constants.RECOVERY_PHASE_ORDER:
       self.assertIn(f'phase_{phase}_mean_s', rows[0])
 
   def test_text_table(self):

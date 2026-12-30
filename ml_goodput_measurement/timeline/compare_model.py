@@ -35,21 +35,13 @@ from typing import Literal, Optional, Sequence
 
 from cloud_goodput.ml_goodput_measurement.timeline import compare_data
 from cloud_goodput.ml_goodput_measurement.timeline import formatting
-from cloud_goodput.ml_goodput_measurement.timeline import metrics
+from cloud_goodput.ml_goodput_measurement.timeline.constants import phases
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 
 DEFAULT_TITLE = 'Goodput Cross-Run Comparison'
 DEFAULT_SUBTITLE = (
     'Cross-run comparison table and recovery anatomy, mean per incident.'
 )
-# Goodput % cell tone: 'good' (green) from GOODPUT_GREEN, 'warn' (yellow)
-# from GOODPUT_YELLOW, 'bad' (red) below.
-GOODPUT_GREEN = 85.0
-GOODPUT_YELLOW = 60.0
-# A recovery time (MTTR, Time to Recover, Lost Progress) is faster ('good') or
-# slower ('bad') than its group's baseline when its "vs. baseline" change is at
-# least this many percent. The MTTR cell tone and the "N× faster/slower MTTR"
-# text use the same rule, so they always agree with the change shown.
-CHANGE_PCT = 5
 DASH = '\u2014'
 TABLE_COLUMNS = (
     'Recovery Mode',
@@ -63,8 +55,8 @@ TABLE_COLUMNS = (
     'Mean MTTR Phase Share',
     'Primary Bottleneck',
 )
-# Phase group key of the sub-phases that are in no phase group.
-UNGROUPED = 'ungrouped'
+# Number of largest phase groups listed in the Primary Bottleneck column.
+_TOP_BOTTLENECK_COUNT = 2
 # How good a value is: 'good', 'warn', 'bad', or '' for neutral.
 Tone = Literal['good', 'warn', 'bad', '']
 # Kind of a breakdown table row.
@@ -126,9 +118,9 @@ def goodput_tone(pct: Optional[float]) -> Tone:
   """Goodput cell tone: 'good', 'warn' or 'bad'; '' without Goodput."""
   if pct is None:
     return ''
-  if pct >= GOODPUT_GREEN:
+  if pct >= thresholds.GOODPUT_GREEN_PCT:
     return 'good'
-  return 'warn' if pct >= GOODPUT_YELLOW else 'bad'
+  return 'warn' if pct >= thresholds.GOODPUT_YELLOW_PCT else 'bad'
 
 
 def pct_change(value: float, base: float) -> Optional[int]:
@@ -150,9 +142,9 @@ def pct_change(value: float, base: float) -> Optional[int]:
 
 
 def change_tone(value: float, base: float) -> Tone:
-  """'good' if value is at least CHANGE_PCT lower than base, 'bad' if higher."""
+  """'good' if value is at least NOTABLE_CHANGE_PCT lower than base, 'bad' if higher."""
   pct = pct_change(value, base)
-  if pct is None or abs(pct) < CHANGE_PCT:
+  if pct is None or abs(pct) < thresholds.NOTABLE_CHANGE_PCT:
     return ''
   return 'good' if pct < 0 else 'bad'
 
@@ -191,7 +183,7 @@ def delta(value: float, base: float, points: bool = False) -> Optional[Delta]:
     points: Whether the values are Goodput percentages: the change is then in
       percentage points and higher is better. Otherwise they are recovery
       times: the change is in percent, lower is better and only changes of
-        CHANGE_PCT or more have a tone.
+        thresholds.NOTABLE_CHANGE_PCT or more have a tone.
 
   Returns:
     The change, or None if there is no change to show.
@@ -257,7 +249,7 @@ def phase_share(s: compare_data.WorkloadSummary) -> Optional[PhaseShare]:
   if not s.num_incidents:
     return None
   segments, parts = [], []
-  for g in compare_data.PHASE_GROUPS:
+  for g in phases.PHASE_GROUPS:
     pct = s.group_share_pct(g)
     if pct > 0:
       segments.append(ShareSegment(width_pct=pct, group=g.key))
@@ -280,7 +272,9 @@ def bottleneck(
   """The primary bottleneck of a workload; a dash without incidents."""
   if not s.num_incidents:
     return Bottleneck(text=DASH)
-  top = sorted(compare_data.PHASE_GROUPS, key=s.group_mean_s, reverse=True)[:2]
+  top = sorted(phases.PHASE_GROUPS, key=s.group_mean_s, reverse=True)[
+      :_TOP_BOTTLENECK_COUNT
+  ]
   parts = [
       f'{g.brief} {formatting.fmt_duration(s.group_mean_s(g))}'
       f' ({s.group_share_pct(g):.1f}%)'
@@ -438,7 +432,7 @@ def summary_row(
     lost = Cell(
         f'{formatting.fmt_duration(s.mean_lost_progress_s)} /'
         f' {stats.mean_rolled_back_steps:.1f} steps'
-        f' ({s.group_share_pct(compare_data.PHASE_GROUPS[-1]):.1f}%)',
+        f' ({s.group_share_pct(phases.PHASE_GROUPS[-1]):.1f}%)',
         delta=lost_delta,
     )
   else:
@@ -538,8 +532,8 @@ class BreakdownRow:
 
   label: str
   cells: tuple[BreakdownCell, ...]  # One per workload.
-  # Phase group key of the color chip before the label: UNGROUPED for a
-  # sub-phase in no phase group, '' for no chip.
+  # Phase group key of the color chip before the label: UNGROUPED_PHASE_KEY for
+  # a sub-phase in no phase group, '' for no chip.
   group: str = ''
   kind: RowKind = 'phase'
 
@@ -609,7 +603,7 @@ def group_table(
           ),
           group=group.key,
       )
-      for group in compare_data.PHASE_GROUPS
+      for group in phases.PHASE_GROUPS
   ]
   rows.append(_total_row(summaries, 'Total MTTR (mean per incident)'))
   return BreakdownTable(
@@ -623,16 +617,23 @@ def phase_table(
     summaries: Sequence[compare_data.WorkloadSummary], markers: Sequence[str]
 ) -> BreakdownTable:
   """Mean time per incident of each of the 10 recovery sub-phases."""
-  group_of = {p: g for g in compare_data.PHASE_GROUPS for p in g.phases}
+  group_of = {}
+  for g in phases.PHASE_GROUPS:
+    for p in g.phases:
+      group_of[p] = g
   rows = [
       BreakdownRow(
-          label=metrics.RECOVERY_PHASE_LABELS[phase],
+          label=phases.RECOVERY_PHASE_LABELS[phase],
           cells=_value_cells(
               summaries, [s.phase_mean_s(phase) for s in summaries]
           ),
-          group=group_of[phase].key if phase in group_of else UNGROUPED,
+          group=(
+              group_of[phase].key
+              if phase in group_of
+              else phases.UNGROUPED_PHASE_KEY
+          ),
       )
-      for phase in metrics.RECOVERY_PHASE_ORDER
+      for phase in phases.RECOVERY_PHASE_ORDER
   ]
   rows.append(
       BreakdownRow(

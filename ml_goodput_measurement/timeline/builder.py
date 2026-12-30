@@ -20,9 +20,21 @@ from typing import Any
 from cloud_goodput.ml_goodput_measurement.timeline import event_parser
 from cloud_goodput.ml_goodput_measurement.timeline import events
 from cloud_goodput.ml_goodput_measurement.timeline import step_times
+from cloud_goodput.ml_goodput_measurement.timeline.constants import thresholds
 
 # Alias for convenience
 EventType = events.EventType
+
+# Builder-local timing and association heuristics.
+_DEFAULT_FALLBACK_STEP_S: float = 60.0
+_ELASTIC_WAIT_MAX_GAP_S: float = 30.0
+_ELASTIC_WAIT_STEP_FRACTION: float = 0.8
+_MIN_AOT_SEGMENT_S: float = 0.05
+_ABORTED_STARTUP_GAP_S: float = 30.0
+_CKPT_SAVE_STEP_MULTIPLIER: float = 5.0
+_CKPT_SAVE_MIN_WINDOW_S: float = 300.0
+_SCALE_UP_ALIGN_STEP_MULTIPLIER: float = 1.5
+_SCALE_UP_ALIGN_MIN_WINDOW_S: float = 30.0
 
 
 @dataclasses.dataclass
@@ -73,10 +85,10 @@ def _subtract_intervals(
   remaining: list[tuple[float, float]] = []
   curr = window_start
   for c_st, c_ed in merged:
-    if c_st > curr + 1e-3:
+    if c_st > curr + thresholds.TIME_EPSILON_S:
       remaining.append((curr, c_st))
     curr = max(curr, c_ed)
-  if curr < window_end - 1e-3:
+  if curr < window_end - thresholds.TIME_EPSILON_S:
     remaining.append((curr, window_end))
   return remaining
 
@@ -116,7 +128,9 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
   # step with fewer active slices is compared with the step time measured with
   # them (see step_times.Baseline).
   baseline = step_times.Baseline(parsed.steps, parsed.elastic_slice_counts)
-  global_baseline_step = baseline.step_time_s or 60.0
+  global_baseline_step = (
+      baseline.step_time_s or _DEFAULT_FALLBACK_STEP_S
+  )
 
   # Map each elastic_reinitialization start to its preceding elastic_scale_up
   # or elastic_slice_down start
@@ -128,7 +142,7 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
   for e_st in elastic_reinit_starts:
     matched_ws = e_st
     for ws, we, _ in all_elastic_waits:
-      if ws <= e_st and 0.0 <= (e_st - we) <= 30.0:
+      if ws <= e_st and 0.0 <= (e_st - we) <= _ELASTIC_WAIT_MAX_GAP_S:
         prev_steps = [ts for _, ts in parsed.steps if ts <= ws]
         if not prev_steps:
           matched_ws = ws
@@ -139,10 +153,12 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
           )
           if (
               len(prev_steps) >= 2
-              and 0 < (prev_steps[-1] - prev_steps[-2]) < 600
+              and 0
+              < (prev_steps[-1] - prev_steps[-2])
+              < thresholds.MAX_STEP_DELTA_S
           ):
             ref_dur = prev_steps[-1] - prev_steps[-2]
-          if ws >= last_ts + 0.8 * ref_dur:
+          if ws >= last_ts + _ELASTIC_WAIT_STEP_FRACTION * ref_dur:
             matched_ws = ws
         break
     adjusted_elastic_starts.append(matched_ws)
@@ -216,7 +232,7 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
         aot_end = min(window_end, run_dloads[0][0])
       else:
         aot_end = window_end
-      if aot_end - prep_end > 0.05:
+      if aot_end - prep_end > _MIN_AOT_SEGMENT_S:
         # Exclude any checkpoint_restore sub-intervals that occurred after
         # training_prep
         free_intervals = [(prep_end, aot_end)]
@@ -232,7 +248,7 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
                 next_free.append((ce, fe))
           free_intervals = next_free
         for fs, fe in free_intervals:
-          if fe - fs > 0.05:
+          if fe - fs > _MIN_AOT_SEGMENT_S:
             segments.append(
                 Segment(
                     kind=events.EventType.AOT_COMPILE,
@@ -289,7 +305,10 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
         has_job_restart_in_gap = any(
             active_end <= js <= nxt for js in parsed.job_starts
         )
-        if nxt - active_end > 30.0 and has_job_restart_in_gap:
+        if (
+            nxt - active_end > _ABORTED_STARTUP_GAP_S
+            and has_job_restart_in_gap
+        ):
           if active_end > st:
             segments.append(
                 Segment(
@@ -343,7 +362,7 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
         if (
             prev_seg.kind == events.EventType.STARTUP
             and prev_seg.run_idx == current_run_idx
-            and abs(prev_seg.end - st) < 1e-3
+            and abs(prev_seg.end - st) < thresholds.TIME_EPSILON_S
         ):
           prev_seg.end = recovery_end
           merged_startup = True
@@ -401,7 +420,8 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
     # step block
     for cs, ce in parsed.checkpoint_save:
       if my_steps[0] <= cs < nxt and (cs - my_steps[-1]) <= max(
-          step_dur * 5.0, 300.0
+          step_dur * _CKPT_SAVE_STEP_MULTIPLIER,
+          _CKPT_SAVE_MIN_WINDOW_S,
       ):
         step_block_end = min(nxt, max(step_block_end, ce))
 
@@ -410,19 +430,25 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
     # created.
     if (
         nxt in scale_up_starts
-        and step_block_end <= nxt <= step_block_end + max(step_dur * 1.5, 30.0)
+        and step_block_end
+        <= nxt
+        <= step_block_end
+        + max(
+            step_dur * _SCALE_UP_ALIGN_STEP_MULTIPLIER,
+            _SCALE_UP_ALIGN_MIN_WINDOW_S,
+        )
     ):
       step_block_end = nxt
 
-    # Synthesize JIT Compile Overhead sub-event across initial 3 steps. A step
+    # Synthesize JIT Compile Overhead sub-event across initial steps. A step
     # is compared with the smaller of its expected time and the run's lower
     # median, or with the latter if its expected time is unknown.
     run_jit_segs: list[Segment] = []
     if run_deltas:
-      for sd in run_deltas[:3]:
+      for sd in run_deltas[: thresholds.STARTUP_COMPILATION_WINDOW]:
         expected = baseline.expected_s(sd.start, sd.end)
         ref_base = min(expected, run_base) if expected else run_base
-        if sd.delta_s > ref_base * 1.15:
+        if sd.delta_s > ref_base * thresholds.SLOW_STEP_FACTOR:
           jit_seg = Segment(
               kind=events.EventType.JIT_COMPILE,
               start=sd.start,
@@ -482,7 +508,8 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
             sn
             for idx, (sn, ts) in enumerate(repeated_pairs)
             if max(ts, seg_st)
-            < min(_step_end(repeated_pairs, idx, wasted_end), seg_ed) - 1e-3
+            < min(_step_end(repeated_pairs, idx, wasted_end), seg_ed)
+            - thresholds.TIME_EPSILON_S
         ]
         if steps_in_seg:
           s0, s1 = steps_in_seg[0], steps_in_seg[-1]
@@ -551,7 +578,7 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
             for idx, (sn, ts) in enumerate(productive_pairs)
             if max(ts, seg_st)
             < min(_step_end(productive_pairs, idx, step_block_end), seg_ed)
-            - 1e-3
+            - thresholds.TIME_EPSILON_S
         ]
         if steps_in_seg:
           s0, s1 = steps_in_seg[0], steps_in_seg[-1]
@@ -590,7 +617,7 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
 
     # 3. Interruption (follows stepping when there is an uninstrumented gap
     # before nxt)
-    if nxt < float('inf') and nxt - step_block_end > 1e-3:
+    if nxt < float('inf') and nxt - step_block_end > thresholds.TIME_EPSILON_S:
       segments.append(
           Segment(
               kind=events.EventType.INTERRUPTION,
@@ -607,7 +634,7 @@ def build_timeline(parsed: event_parser.ParsedLogs) -> list[Segment]:
 
   def _resolve_run_idx(ev_ts: float) -> int:
     for r_idx, r_end in run_end_boundaries:
-      if ev_ts < r_end - 1e-3:
+      if ev_ts < r_end - thresholds.TIME_EPSILON_S:
         return r_idx
     return run_end_boundaries[-1][0] if run_end_boundaries else 0
 

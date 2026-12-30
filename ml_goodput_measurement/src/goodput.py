@@ -7,6 +7,7 @@ Deviation.
 
 import bisect
 from collections.abc import Collection
+import contextlib
 import datetime
 import functools
 import logging
@@ -104,6 +105,20 @@ def _seconds_from_env(name: str, default: float) -> float:
     )
     return default
   return seconds
+
+
+_SaveEvent = tuple[int, bool, Optional[float], float]
+_SaveEventsOrIndex = Union[list[_SaveEvent], dict[int, list[_SaveEvent]]]
+
+
+def _index_checkpoint_save_events(
+    save_events: list[_SaveEvent],
+) -> dict[int, list[_SaveEvent]]:
+  """Indexes extracted checkpoint save events by training step for O(1) lookup."""
+  by_step: dict[int, list[_SaveEvent]] = {}
+  for event in save_events:
+    by_step.setdefault(event[0], []).append(event)
+  return by_step
 
 
 def _custom_sync_lookup(
@@ -971,6 +986,57 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
     self._last_disruption_time = None  # pyrefly: ignore[bad-assignment]
     self._last_disrupted_step = None  # pyrefly: ignore[bad-assignment]
     self._historical_step_times = {}
+    self._cycle_state = threading.local()
+
+  @contextlib.contextmanager
+  def _reuse_cached_entries_in_cycle(self):
+    """Reuses a single `get_cached_entries()` load across a monitoring cycle."""
+    already_active = getattr(self._cycle_state, 'active', False)
+    if already_active:
+      yield
+      return
+    self._cycle_state.active = True
+    self._cycle_state.entries = None
+    self._cycle_state.generation = None
+    try:
+      yield
+    finally:
+      self._cycle_state.active = False
+      self._cycle_state.entries = None
+      self._cycle_state.generation = None
+
+  def _get_cached_entries_and_generation_for_cycle(
+      self,
+  ) -> tuple[list[Any], Optional[int]]:
+    """Returns `(entries, write_generation)` loaded atomically under cache lock.
+
+    Callers must treat the returned list and its dicts as read-only because
+    the list is shared across callers within an active monitoring cycle.
+    """
+    if getattr(self._cycle_state, 'active', False):
+      if self._cycle_state.entries is None:
+        with self._goodput_cache_lock:
+          self._cycle_state.entries = list(
+              self._goodput_cache.get_cached_entries()
+          )
+          self._cycle_state.generation = getattr(
+              self._goodput_cache, 'write_generation', None
+          )
+      return self._cycle_state.entries, self._cycle_state.generation
+    with self._goodput_cache_lock:
+      return (
+          list(self._goodput_cache.get_cached_entries()),
+          getattr(self._goodput_cache, 'write_generation', None),
+      )
+
+  def _get_cached_entries_for_cycle(self) -> list[Any]:
+    """Returns cached timeline entries, loading at most once per active cycle.
+
+    Callers must treat the returned list and its dicts as read-only because
+    it is shared across callers within an active monitoring cycle.
+    """
+    entries, _ = self._get_cached_entries_and_generation_for_cycle()
+    return entries
 
   def sync_to_gcs(self):
     """Syncs the underlying cache files to GCS."""
@@ -1156,10 +1222,12 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
 
   @staticmethod
   def _get_checkpoint_save_by_type_in_window(
-      save_events: list[tuple[int, bool, Optional[float], float]],
+      save_events: _SaveEventsOrIndex,
       step_num: int,
       window_start_time: float,
       window_end_time: Optional[float] = None,
+      *,
+      require_start_time: bool = False,
   ) -> dict[bool, float]:
     """Computes average blocking save duration per locality within a window.
 
@@ -1170,24 +1238,35 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
 
     Args:
       save_events: Extracted `(save_step, is_local, save_start_time,
-        save_duration)` tuples.
+        save_duration)` tuples, or a step-indexed dict from
+        `_index_checkpoint_save_events`.
       step_num: The training step number to match.
       window_start_time: Inclusive start timestamp of the step execution window.
       window_end_time: Optional exclusive end timestamp of the step execution
         window.
+      require_start_time: If True, ignore save events whose `save_start_time` is
+        None.
 
     Returns:
       A dictionary mapping `is_local` (`bool`) to the average blocking save
       duration (in seconds) for `step_num` within `[window_start_time,
       window_end_time)`.
     """
+    candidates = (
+        save_events.get(step_num, ())
+        if isinstance(save_events, dict)
+        else save_events
+    )
     durations_by_locality: dict[bool, list[float]] = {}
-    for save_step, is_local, save_start_time, save_duration in save_events:
+    for save_step, is_local, save_start_time, save_duration in candidates:
       if save_step != step_num:
         continue
-      if save_start_time is None or (
-          save_start_time >= window_start_time
-          and (window_end_time is None or save_start_time < window_end_time)
+      if save_start_time is None:
+        if require_start_time:
+          continue
+        durations_by_locality.setdefault(is_local, []).append(save_duration)
+      elif save_start_time >= window_start_time and (
+          window_end_time is None or save_start_time < window_end_time
       ):
         durations_by_locality.setdefault(is_local, []).append(save_duration)
     return {
@@ -1199,7 +1278,7 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
   @classmethod
   def _get_checkpoint_save_duration_in_window(
       cls,
-      save_events: list[tuple[int, bool, Optional[float], float]],
+      save_events: _SaveEventsOrIndex,
       step_num: int,
       window_start_time: float,
       window_end_time: Optional[float] = None,
@@ -1208,7 +1287,8 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
 
     Args:
       save_events: Extracted `(save_step, is_local, save_start_time,
-        save_duration)` tuples.
+        save_duration)` tuples, or a step-indexed dict from
+        `_index_checkpoint_save_events`.
       step_num: The training step number to match.
       window_start_time: Inclusive start timestamp of the step execution window.
       window_end_time: Optional exclusive end timestamp of the step execution
@@ -1507,10 +1587,10 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
     if interval_query:
       entries_to_process = self._interval_entries
     else:
-      with self._goodput_cache_lock:
-        entries_to_process = list(self._goodput_cache.get_cached_entries())
+      entries_to_process = self._get_cached_entries_for_cycle()
 
     save_events = self._extract_checkpoint_save_events(entries_to_process)
+    save_events_by_step = _index_checkpoint_save_events(save_events)
     deducted_save_keys: set[tuple[int, bool]] = set()
     completed_productive_steps: set[int] = set()
 
@@ -1588,7 +1668,7 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
         # during `prev_step` before computing startup overhead so save time is
         # not misclassified as `PROGRAM_STARTUP` or subtracted twice.
         save_by_type = self._get_checkpoint_save_by_type_in_window(
-            save_events, prev_step, prev_time, curr_time
+            save_events_by_step, prev_step, prev_time, curr_time
         )
         checkpoint_save_in_step = sum(save_by_type.values())
         if (
@@ -1887,10 +1967,11 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
           and restart_ts > self._last_disruption_time
       ):
         disrupted_save_by_type = self._get_checkpoint_save_by_type_in_window(
-            [e for e in save_events if e[2] is not None],
+            save_events_by_step,
             prev_step,
             self._last_disruption_time,
             restart_ts,
+            require_start_time=True,
         )
         disrupted_step_checkpoint_save_time = sum(
             disrupted_save_by_type.values()
@@ -2110,7 +2191,10 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
             total_unproductive_time,
         )
       last_step_save_by_type = self._get_checkpoint_save_by_type_in_window(
-          save_events, last_step, step_start_data[last_step], job_end_time
+          save_events_by_step,
+          last_step,
+          step_start_data[last_step],
+          job_end_time,
       )
       last_step_checkpoint_save = sum(last_step_save_by_type.values())
       if (
@@ -2168,8 +2252,7 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
     # will be used to compute total runtime of the job.
     job_start_time = None
     job_end_time = None
-    with self._goodput_cache_lock:
-      cached_entries = list(self._goodput_cache.get_cached_entries())
+    cached_entries = self._get_cached_entries_for_cycle()
     for payload in cached_entries:
       # Locate the earliest timestamp recorded for the job's start.
       if _JOB_START_TIME in payload and job_start_time is None:
@@ -2511,70 +2594,73 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
     # Update the logs used to compute Goodput.
     new_entries = self._fetch_new_entries(query_time)
 
-    total_job_time = self._get_total_job_time(query_time)
-    # No calculations can be made if total job time is zero. This can happen if
-    # logs for the job are not present, sent to an invalid location or contain
-    # bad data. Raise a ValueError if this happens.
-    if total_job_time == 0.0:
-      raise ValueError(
-          'Total job time is zero, Goodput cannot be calculated. Please fix the'
-          ' logging entries.'
-      )
-    (
-        productive_training_time,
-        total_unproductive_time,
-        max_productive_step,
-        last_recorded_step,
-    ) = self._get_total_productive_and_unproductive_time(new_entries)
-    if (
-        productive_training_time < 0.0
-        or productive_training_time > total_job_time
-    ):
-      raise ValueError(
-          'Productive training time is invalid. Please fix the logging entries.'
-      )
-
-    # Sanitize the unproductive times.
-    self._sanitize_unproductive_times(total_unproductive_time, total_job_time)
-
-    # Compute the "Unknown/Other" unproductive time.
-    total_unproductive_time[BadputType.OTHER] = (
-        self._compute_other_unproductive_time(
-            total_job_time, productive_training_time, total_unproductive_time
+    with self._reuse_cached_entries_in_cycle():
+      total_job_time = self._get_total_job_time(query_time)
+      # No calculations can be made if total job time is zero. This can happen
+      # if logs for the job are not present, sent to an invalid location or
+      # contain bad data. Raise a ValueError if this happens.
+      if total_job_time == 0.0:
+        raise ValueError(
+            'Total job time is zero, Goodput cannot be calculated. Please fix'
+            ' the logging entries.'
         )
-    )
+      (
+          productive_training_time,
+          total_unproductive_time,
+          max_productive_step,
+          last_recorded_step,
+      ) = self._get_total_productive_and_unproductive_time(new_entries)
+      if (
+          productive_training_time < 0.0
+          or productive_training_time > total_job_time
+      ):
+        raise ValueError(
+            'Productive training time is invalid. Please fix the logging'
+            ' entries.'
+        )
 
-    # Compute the job Goodput and Badput breakdown.
-    job_goodput = (float(productive_training_time) / total_job_time) * 100
-    job_badput_breakdown = (
-        self._get_job_badput_breakdown(total_unproductive_time, total_job_time)
-        if include_badput_breakdown
-        else {}
-    )
+      # Sanitize the unproductive times.
+      self._sanitize_unproductive_times(total_unproductive_time, total_job_time)
 
-    # Update the Goodput cache with new information.
-    with self._goodput_cache_lock:
-      self._goodput_cache.update_goodput_info(
-          GoodputInfo(
-              total_productive_time=productive_training_time,
-              total_elapsed_time=total_job_time,
-              total_unproductive_time=total_unproductive_time,
-              max_productive_step=max_productive_step,
-              last_recorded_step=last_recorded_step,
-              last_updated_timestamp=datetime.datetime.now(
-                  datetime.timezone.utc
-              ),
-              number_of_disruptions=self._number_of_interruptions,
+      # Compute the "Unknown/Other" unproductive time.
+      total_unproductive_time[BadputType.OTHER] = (
+          self._compute_other_unproductive_time(
+              total_job_time, productive_training_time, total_unproductive_time
           )
       )
 
-    # Compute and store step information.
-    try:
-      self._compute_step_info_and_update_cache(
-          new_entries, configured_ideal_step_time
-      )
-    except Exception as e:  # pylint: disable=broad-except
-      logging.info('Failed to compute step information: %s', e)
+      # Compute the job Goodput and Badput breakdown.
+      job_goodput = (float(productive_training_time) / total_job_time) * 100
+      if include_badput_breakdown:
+        job_badput_breakdown = self._get_job_badput_breakdown(
+            total_unproductive_time, total_job_time
+        )
+      else:
+        job_badput_breakdown = {}
+
+      # Update the Goodput cache with new information.
+      with self._goodput_cache_lock:
+        self._goodput_cache.update_goodput_info(
+            GoodputInfo(
+                total_productive_time=productive_training_time,
+                total_elapsed_time=total_job_time,
+                total_unproductive_time=total_unproductive_time,
+                max_productive_step=max_productive_step,
+                last_recorded_step=last_recorded_step,
+                last_updated_timestamp=datetime.datetime.now(
+                    datetime.timezone.utc
+                ),
+                number_of_disruptions=self._number_of_interruptions,
+            )
+        )
+
+      # Compute and store step information.
+      try:
+        self._compute_step_info_and_update_cache(
+            new_entries, configured_ideal_step_time
+        )
+      except Exception as e:  # pylint: disable=broad-except
+        logging.info('Failed to compute step information: %s', e)
 
     return job_goodput, job_badput_breakdown, max_productive_step
 
@@ -2707,6 +2793,7 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
         normalized_entries.append(item)
 
     save_events = self._extract_checkpoint_save_events(normalized_entries)
+    save_events_by_step = _index_checkpoint_save_events(save_events)
     custom_syncs_in_window = _custom_sync_lookup(
         self._extract_custom_sync_intervals(normalized_entries)
     )
@@ -2749,7 +2836,7 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
           step_delta = max(0.0, step_delta - custom_sync_in_step)
           checkpoint_save_in_step = (
               self._get_checkpoint_save_duration_in_window(
-                  save_events,
+                  save_events_by_step,
                   previous_step_count,
                   previous_step_start_time,
                   step_start_time,
@@ -2788,8 +2875,7 @@ class GoodputCalculator(goodput_exclusion.GoodputExclusion):
     ):
       return step_info.step_deviations
 
-    with self._goodput_cache_lock:
-      process_entries = self._goodput_cache.get_cached_entries()
+    process_entries = self._get_cached_entries_for_cycle()
 
     step_times = self._get_step_times(process_entries)
 

@@ -107,6 +107,13 @@ class ElasticGoodputRecorder(GoodputRecorder):
 class ElasticGoodputCalculator(goodput.GoodputCalculator):
   """Calculator for elastic training jobs."""
 
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self._cached_slice_records_gen: Optional[int] = None
+    self._cached_slice_records: Optional[
+        list[tuple[float, int, int, int]]
+    ] = None
+
   @staticmethod
   def _extract_elastic_wait_intervals(
       entries: list[dict[str, Any]],
@@ -271,8 +278,14 @@ class ElasticGoodputCalculator(goodput.GoodputCalculator):
     if interval_query:
       entries = self._interval_entries
     else:
-      with self._goodput_cache_lock:
-        entries = list(self._goodput_cache.get_cached_entries())
+      entries, gen = self._get_cached_entries_and_generation_for_cycle()
+      # Do not cache an empty read, which may result from a transient I/O error.
+      if entries and gen is not None:
+        slice_records = self._extract_slice_count_entries(entries)
+        with self._goodput_cache_lock:
+          if getattr(self._goodput_cache, 'write_generation', None) == gen:
+            self._cached_slice_records = slice_records
+            self._cached_slice_records_gen = gen
 
     # Badput from ELASTIC_SLICE_DOWN and ELASTIC_SCALE_UP
     for start, end, etype in self._extract_elastic_wait_intervals(entries):
@@ -362,22 +375,46 @@ class ElasticGoodputCalculator(goodput.GoodputCalculator):
       self,
   ) -> goodput_utils.ElasticWorkloadMetricDetails:
     result = super().get_job_goodput_details()
+    entries_to_extract = None
+    gen: Optional[int] = None
+    slice_records: list[tuple[float, int, int, int]] = []
     with self._goodput_cache_lock:
-      entries = list(self._goodput_cache.get_cached_entries())
       job_start_time = self._goodput_cache.get_job_start_time()
+      if job_start_time is None:
+        return result  # pyrefly: ignore[bad-return]
+      gen = getattr(self._goodput_cache, 'write_generation', None)
+      if (
+          gen is not None
+          and self._cached_slice_records_gen == gen
+          and self._cached_slice_records is not None
+      ):
+        slice_records = self._cached_slice_records
+      else:
+        entries_to_extract = list(self._goodput_cache.get_cached_entries())
 
-    if job_start_time and entries:
-      slice_records = self._extract_slice_count_entries(entries)
-      if slice_records:
-        total_elapsed = result.get(
-            goodput_utils.MetricType.TOTAL_ELAPSED_TIME.value, 0.0
-        )
-        end_ts = job_start_time.timestamp() + total_elapsed
-        stepping_eff, available_eff = self._compute_time_weighted_efficiency(
-            slice_records,
-            job_start_time.timestamp(),
-            end_ts,
-        )
-        result['stepping_slice_efficiency'] = stepping_eff  # pyrefly: ignore[bad-typed-dict-key]
-        result['available_slice_efficiency'] = available_eff  # pyrefly: ignore[bad-typed-dict-key]
+    if entries_to_extract is not None:
+      slice_records = (
+          self._extract_slice_count_entries(entries_to_extract)
+          if entries_to_extract
+          else []
+      )
+      # Do not cache an empty read, which may result from a transient I/O error.
+      if entries_to_extract and gen is not None:
+        with self._goodput_cache_lock:
+          if getattr(self._goodput_cache, 'write_generation', None) == gen:
+            self._cached_slice_records = slice_records
+            self._cached_slice_records_gen = gen
+
+    if slice_records:
+      total_elapsed = result.get(
+          goodput_utils.MetricType.TOTAL_ELAPSED_TIME.value, 0.0
+      )
+      end_ts = job_start_time.timestamp() + total_elapsed
+      stepping_eff, available_eff = self._compute_time_weighted_efficiency(
+          slice_records,
+          job_start_time.timestamp(),
+          end_ts,
+      )
+      result['stepping_slice_efficiency'] = stepping_eff  # pyrefly: ignore[bad-typed-dict-key]
+      result['available_slice_efficiency'] = available_eff  # pyrefly: ignore[bad-typed-dict-key]
     return result  # pyrefly: ignore[bad-return]

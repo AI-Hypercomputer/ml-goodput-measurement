@@ -329,6 +329,50 @@ class GoodputCacheTest(googletest.TestCase):
         datetime.datetime.fromtimestamp(3, tz=datetime.timezone.utc),
     )
 
+  def test_get_cached_entries_handles_blank_and_corrupt_lines(self):
+    cache_dir = self.create_tempdir().full_path
+    cache = goodput_cache.GoodputCache(
+        job_name=self.job_name, cache_dir=cache_dir
+    )
+    with open(cache._local_timeline_path, 'w') as f:
+      f.write('{"step_count": 1, "step_start_time": 10.0}\n\n   \n')
+      f.write('{"step_count": 2, "step_start_time": 20.0}\n')
+    self.assertEqual(
+        cache.get_cached_entries(),
+        [
+            {'step_count': 1, 'step_start_time': 10.0},
+            {'step_count': 2, 'step_start_time': 20.0},
+        ],
+    )
+    # Trailing corrupt line falls back to line-by-line partial recovery.
+    with open(cache._local_timeline_path, 'a') as f:
+      f.write('{corrupt_json\n')
+    self.assertEqual(
+        cache.get_cached_entries(),
+        [
+            {'step_count': 1, 'step_start_time': 10.0},
+            {'step_count': 2, 'step_start_time': 20.0},
+        ],
+    )
+
+  def test_write_generation_increments_on_mutations(self):
+    cache_dir = self.create_tempdir().full_path
+    cache = goodput_cache.GoodputCache(
+        job_name=self.job_name, cache_dir=cache_dir
+    )
+    gen0 = cache.write_generation
+    cache.update_cached_entries([], (_CURSOR_TIME, 'id-0'))
+    self.assertEqual(cache.write_generation, gen0)
+    cache.update_cached_entries(
+        [_step_entry(1, _CURSOR_TIME)], (_CURSOR_TIME, 'id-1')
+    )
+    gen1 = cache.write_generation
+    self.assertGreater(gen1, gen0)
+    cache.update_cached_entries([], (_CURSOR_TIME, 'id-1'))
+    self.assertEqual(cache.write_generation, gen1)
+    cache.clear_cache()
+    self.assertGreater(cache.write_generation, gen1)
+
 
 if __name__ == '__main__':
   googletest.main()

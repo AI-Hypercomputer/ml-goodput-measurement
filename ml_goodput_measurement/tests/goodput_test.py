@@ -4300,5 +4300,105 @@ class CheckpointRecorderTest(googletest.TestCase):
     )
 
 
+class CheckpointSaveLookupTest(googletest.TestCase):
+  """Tests the step-indexed checkpoint save lookup against linear scanning."""
+
+  def test_indexed_lookup_matches_linear_scan(self):
+    rng = random.Random(42)
+    save_events = []
+    for _ in range(500):
+      step = rng.randint(0, 60)
+      is_local = rng.choice([True, False])
+      start_time = None if rng.random() < 0.1 else rng.uniform(0.0, 500.0)
+      duration = rng.uniform(0.1, 5.0)
+      save_events.append((step, is_local, start_time, duration))
+
+    indexed = goodput._index_checkpoint_save_events(save_events)
+    for step in range(0, 65):
+      w_start = rng.uniform(0.0, 450.0)
+      w_end = w_start + rng.uniform(5.0, 100.0)
+      self.assertEqual(
+          goodput.GoodputCalculator._get_checkpoint_save_by_type_in_window(
+              indexed, step, w_start, w_end
+          ),
+          goodput.GoodputCalculator._get_checkpoint_save_by_type_in_window(
+              save_events, step, w_start, w_end
+          ),
+      )
+      self.assertEqual(
+          goodput.GoodputCalculator._get_checkpoint_save_by_type_in_window(
+              indexed, step, w_start, w_end, require_start_time=True
+          ),
+          goodput.GoodputCalculator._get_checkpoint_save_by_type_in_window(
+              [e for e in save_events if e[2] is not None], step, w_start, w_end
+          ),
+      )
+
+
+class GoodputCycleCacheTest(googletest.TestCase):
+  """Tests per-cycle cached-entries reuse and cleanup in GoodputCalculator."""
+
+  def test_get_job_goodput_reads_cached_entries_once_per_cycle(self):
+    job_name = 'test-single-read-cycle'
+    mock_logger = MockCloudLogger(job_name, 'test-log')
+    recorder = goodput.GoodputRecorder(job_name, 'test-log', True, mock_logger)
+    calc = goodput.GoodputCalculator(
+        job_name,
+        'test-log',
+        mock_logger,
+        cache_dir=self.create_tempdir().full_path,
+    )
+    t0 = datetime.datetime(2026, 5, 28, 0, 0, 0, tzinfo=datetime.timezone.utc)
+    recorder.record_job_start_time(t0)
+    for step in range(5):
+      recorder.record_step_start_time(
+          step, t0 + datetime.timedelta(seconds=2 * (step + 1))
+      )
+    recorder.record_job_end_time(t0 + datetime.timedelta(seconds=12))
+
+    with mock.patch.object(
+        calc._goodput_cache,
+        'get_cached_entries',
+        wraps=calc._goodput_cache.get_cached_entries,
+    ) as spy_get:
+      gp, _, max_step = calc.get_job_goodput(include_badput_breakdown=True)
+      calc.get_job_goodput_details()
+
+      self.assertEqual(spy_get.call_count, 1)
+      self.assertEqual(max_step, 4)
+      self.assertGreater(gp, 0.0)
+
+  def test_cycle_cache_resets_after_error_and_across_cycles(self):
+    job_name = 'test-cycle-cache-reset'
+    mock_logger = MockCloudLogger(job_name, 'test-log')
+    recorder = goodput.GoodputRecorder(job_name, 'test-log', True, mock_logger)
+    calc = goodput.GoodputCalculator(
+        job_name,
+        'test-log',
+        mock_logger,
+        cache_dir=self.create_tempdir().full_path,
+    )
+    # Empty logs raise ValueError inside the cycle scope and must clean up.
+    with self.assertRaises(ValueError):
+      calc.get_job_goodput(include_badput_breakdown=True)
+    self.assertFalse(getattr(calc._cycle_state, 'active', False))
+    self.assertIsNone(getattr(calc._cycle_state, 'entries', None))
+
+    t0 = datetime.datetime(2026, 5, 28, 0, 0, 0, tzinfo=datetime.timezone.utc)
+    recorder.record_job_start_time(t0)
+    for step in range(3):
+      recorder.record_step_start_time(
+          step, t0 + datetime.timedelta(seconds=2 * (step + 1))
+      )
+    _, _, max_step_1 = calc.get_job_goodput(include_badput_breakdown=True)
+    self.assertEqual(max_step_1, 1)
+
+    # New entries logged later must be observed on the next cycle.
+    recorder.record_step_start_time(3, t0 + datetime.timedelta(seconds=8))
+    recorder.record_job_end_time(t0 + datetime.timedelta(seconds=10))
+    _, _, max_step_2 = calc.get_job_goodput(include_badput_breakdown=True)
+    self.assertEqual(max_step_2, 3)
+
+
 if __name__ == '__main__':
   googletest.main()

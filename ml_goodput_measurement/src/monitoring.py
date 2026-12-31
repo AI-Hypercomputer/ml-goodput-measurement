@@ -4,6 +4,7 @@ This file contains all the utilities to monitor and upload goodput data of a
 user workload to Tensorboard and Google Cloud Monitoring asynchronously.
 """
 
+import dataclasses
 import datetime
 import logging
 import math
@@ -1038,7 +1039,7 @@ class GoodputMonitor:
       include_step_deviation=False,
       configured_ideal_step_time=None,
       step_deviation_interval_seconds=10,
-      gcp_options: GCPOptions = GCPOptions(),
+      gcp_options: GCPOptions | None = None,
       skip_final_flush: bool = False,
       final_flush_timeout_seconds: (
           float | None
@@ -1075,7 +1076,9 @@ class GoodputMonitor:
         user.
       step_deviation_interval_seconds: The interval to query step deviation
         data in the deprecated `start_step_deviation_uploader`.
-      gcp_options: The options for Google Cloud Monitoring.
+      gcp_options: The options for Google Cloud Monitoring. Defaults to
+        `GCPOptions()`. The monitor works on a copy, so the caller's object is
+        not modified.
       skip_final_flush: Whether to skip the final goodput metrics flush upon
         termination.
       final_flush_timeout_seconds: The maximum time to wait for the final
@@ -1169,6 +1172,11 @@ class GoodputMonitor:
     tensorboard_path = os.path.join(tensorboard_dir, _TENSORBOARD_GCS_SUBDIR)
     self._writer = writer.SummaryWriter(tensorboard_path)
 
+    gcp_options = (
+        dataclasses.replace(gcp_options)
+        if gcp_options is not None
+        else GCPOptions()
+    )
     self._metrics_sender = None
     if (
         gcp_options.enable_gcp_goodput_metrics
